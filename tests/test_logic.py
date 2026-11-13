@@ -193,20 +193,20 @@ class GeminiFallbackTest(unittest.TestCase):
         return result, calls
 
     def test_defaults(self) -> None:
-        self.assertEqual(mb.gemini_models(), ["gemini-3.8-flash", "gemini-3.1-pro-preview"])
+        self.assertEqual(mb.gemini_models(), ["gemini-4-hydrogen", "gemini-3.8-flash"])
 
     def test_primary_success(self) -> None:
         result, calls = self._run(["brief"])
-        self.assertEqual((result, calls), ("brief", ["gemini-3.8-flash"]))
+        self.assertEqual((result, calls), ("brief", ["gemini-4-hydrogen"]))
 
     def test_404_skips_straight_to_fallback(self) -> None:
         result, calls = self._run([self._client_error(404), "pro brief"])
         self.assertEqual(result, "pro brief")
-        self.assertEqual(calls, ["gemini-3.8-flash", "gemini-3.1-pro-preview"])
+        self.assertEqual(calls, ["gemini-4-hydrogen", "gemini-3.8-flash"])
 
     def test_429_is_retried_on_same_model(self) -> None:
         result, calls = self._run([self._client_error(429), "brief"])
-        self.assertEqual((result, calls), ("brief", ["gemini-3.8-flash", "gemini-3.8-flash"]))
+        self.assertEqual((result, calls), ("brief", ["gemini-4-hydrogen", "gemini-4-hydrogen"]))
 
     def test_all_models_failing_raises(self) -> None:
         result, calls = self._run([self._client_error(403), self._client_error(403)])

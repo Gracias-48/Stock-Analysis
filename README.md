@@ -91,13 +91,13 @@ Buka repositori di GitHub: **Settings → Secrets and variables → Actions**:
 |---|---|
 | `BOT_TOKEN` | Token bot Telegram |
 | `CHAT_ID` | Telegram Chat ID tujuan pengiriman laporan |
-| `GEMINI_API_KEY` | API Key Google Gemini (Gemini 2.5/3.8 Flash) |
+| `GEMINI_API_KEY` | API Key Google Gemini (Gemini 4 / 3.8 Flash) |
 
 **Repository Variables (Opsional):**
 | Nama Variable | Default | Keterangan |
 |---|---|---|
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Model AI primer |
-| `GEMINI_FALLBACK_MODEL` | `gemini-3.1-pro-preview` | Model AI sekunder jika primer rate-limit |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Model AI primer |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.8-flash` | Model AI sekunder jika primer rate-limit |
 
 ---
 

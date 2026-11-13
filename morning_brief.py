@@ -7,7 +7,7 @@ Pipeline
 1. Pull top headlines from Kontan, CNBC Indonesia, and Bisnis.com RSS feeds.
 2. Pull market data for IHSG (^JKSE), USD/IDR (IDR=X), Gold (GC=F), and Crude Oil (CL=F).
 3. Compute sector liquidity flows across key IDX sector leader proxies.
-4. Synthesize via Gemini (gemini-3.8-flash, fallback gemini-3.1-pro-preview / gemini-2.5-flash):
+4. Synthesize via Gemini (gemini-4-hydrogen, fallback gemini-3.8-flash):
    - Kondisi Makro & Nilai Tukar (IHSG, USD/IDR, Global Commodities)
    - Radar Berita & Katalis Utama Hari Ini (sharp news synthesis)
    - Rotasi & Rekomendasi Sektor Unggulan (with /analyze <TICKER> call-to-action)
@@ -45,8 +45,8 @@ from google.genai import types
 WIB = timezone(timedelta(hours=7), name="WIB")
 BASE_DIR = Path(__file__).resolve().parent
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.8-flash"
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or "gemini-3.1-pro-preview"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or "gemini-3.8-flash"
 HEADLINES_PER_SOURCE = 5
 VOLUME_WINDOW = 5
 HISTORY_PERIOD = "60d"

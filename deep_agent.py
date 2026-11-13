@@ -56,8 +56,8 @@ WIB = timezone(timedelta(hours=7), name="WIB")
 BASE_DIR = Path(__file__).resolve().parent
 WATCHLIST_PATH = BASE_DIR / "watchlist.json"
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.8-flash"
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or "gemini-3.1-pro-preview"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or "gemini-3.8-flash"
 HTTP_TIMEOUT = 20
 TELEGRAM_MAX_LEN = 4000
 USER_AGENT = (

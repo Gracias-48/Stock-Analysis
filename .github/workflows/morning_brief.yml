@@ -42,7 +42,7 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           # Optional repo variables (Settings -> Variables). Empty = code defaults:
-          # gemini-3.8-flash, falling back to gemini-3.1-pro-preview.
+          # gemini-4-hydrogen, falling back to gemini-3.8-flash.
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_FALLBACK_MODEL: ${{ vars.GEMINI_FALLBACK_MODEL }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
