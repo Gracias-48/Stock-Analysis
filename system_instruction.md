@@ -9,7 +9,11 @@ The architecture operates on a **Triple-Engine** framework inspired by `TauricRe
 2. **Engine 2 - Intraday Price & Risk Sentry (`price_sentry.py`):**
    Runs every 15 minutes during IDX market hours. Monitors user-configured price levels (`buy_below`, `sell_above`, `stop_loss`) and technical extremes (RSI < 30) from `watchlist.json` with stateful daily de-duplication.
 3. **Engine 3 - On-Demand Multi-Agent Deep Analyzer (`deep_agent.py`):**
-   Triggered on-demand via Telegram chat command `/analyze <TICKER>` (via Cloudflare Worker) or GitHub Actions `workflow_dispatch`. Executes a LangGraph-orchestrated team of agents (4 Parallel Analysts, Bull vs Bear Researcher Debate, Research Manager & Trader Proposal with Pydantic, and Risk Management / Portfolio Manager 5-Tier Decision) to deliver an institutional deep-dive report.
+   Triggered on-demand via Telegram chat command `/analyze <TICKER> [MODAL]` (via Cloudflare Worker) or GitHub Actions `workflow_dispatch`. Executes a LangGraph-orchestrated pipeline (`4 Domain Analysts` -> `Bull vs Bear Debate` -> `Trader Proposal + BEI Fraksi/Lot Gatekeeper` -> `10,000x Swing Time Machine + 2Y Historical Backtest` -> `Portfolio Manager 5-Tier Decision`) backed by `idx_quant.py`.
+4. **Quantitative Support Modules (`idx_quant.py`, `idx_scanner.py`, `paper_ledger.py`):**
+   - `idx_quant.py`: Enforces official IDX tick sizes (*Fraksi Harga*), whole-Lot (100 shares/lot) sizing with 0.15% buy / 0.25% sell fee modeling, conservative stop rounding (`floor`), PASS/BLOCK risk checks, 10,000x Monte Carlo swing replay, and BEI news keyword tagging.
+   - `idx_scanner.py`: Liquid IDX80/LQ45 setup scanner (`breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, `oversold_bounce`) ranked by turnover.
+   - `paper_ledger.py`: Private-safe human-in-the-loop paper trade ledger stored via Private GitHub Gist or gitignored local JSON.
 
 ---
 

@@ -8,6 +8,11 @@ on:
         required: true
         type: string
         default: "BBRI"
+      budget:
+        description: "Optional capital budget in IDR (e.g. 50jt, 100000000)"
+        required: false
+        type: string
+        default: ""
       dry_run:
         description: "Print report to console instead of sending to Telegram"
         required: false
@@ -45,6 +50,8 @@ jobs:
       - name: Run Deep Multi-Agent Analysis
         env:
           TARGET_TICKER: ${{ inputs.ticker }}
+          PORTFOLIO_BUDGET_IDR: ${{ inputs.budget || secrets.PORTFOLIO_BUDGET_IDR || vars.PORTFOLIO_BUDGET_IDR }}
+          MAX_RISK_PCT: ${{ vars.MAX_RISK_PCT }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

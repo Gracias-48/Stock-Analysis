@@ -39,6 +39,14 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from idx_quant import (
+    TELEGRAM_MAX_LEN,
+    send_telegram,
+    split_message,
+    tag_news_headline,
+)
+from idx_scanner import format_scanner_prompt_block, scan_idx_market
+
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
@@ -51,7 +59,6 @@ HEADLINES_PER_SOURCE = 5
 VOLUME_WINDOW = 5
 HISTORY_PERIOD = "60d"
 HTTP_TIMEOUT = 20
-TELEGRAM_MAX_LEN = 4000
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -210,6 +217,7 @@ def fetch_feed_headlines(source: str, urls: list[str],
                 items.append({
                     "source": source,
                     "title": title,
+                    "tags": tag_news_headline(title),
                     "summary": "" if is_aggregator else clean_text(entry.get("summary")),
                     "published": _entry_time_wib(entry),
                 })
@@ -331,7 +339,7 @@ Gaya Bahasa & Nada:
 - Insightful: Hubungkan sentimen makro, nilai tukar rupiah, harga komoditas global, serta berita media ke rotasi sektoral di BEI.
 
 Akurasi Data (Grounding):
-- Gunakan HANYA data pasar makro, komoditas, arus likuiditas sektoral, dan berita yang disediakan. Jangan mengarang angka atau rumor.
+- Gunakan HANYA data pasar makro, komoditas, arus likuiditas sektoral, hasil scanner teknikal IDX80, dan berita yang disediakan. Jangan mengarang angka, harga, atau kode saham di luar data yang diberikan.
 - Format mata uang Rupiah: misal "Rp 17.875", level indeks: "6.093,76", komoditas: "$2.650 / oz" atau "$72 / bbl".
 
 Format & Struktur Brief (Wajib TEPAT 3 Bagian Terpisah):
@@ -342,12 +350,12 @@ Format & Struktur Brief (Wajib TEPAT 3 Bagian Terpisah):
    • *Komoditas Global:* pergerakan Emas dan Minyak Mentah serta implikasinya ke pasar domestik.
    • *Likuiditas Sektoral:* sektor mana yang mencatat akumulasi volume tertinggi vs yang mengering.
 2. *Radar Berita & Katalis Utama Hari Ini:*
-   3–5 poin peluru (•) merangkum intisari berita finansial terpenting dari Kontan, CNBC Indonesia, dan Bisnis.com.
-3. *Rotasi & Rekomendasi Sektor Unggulan:*
-   - Sebutkan 1-2 sektor terbaik hari ini yang didukung oleh katalis fundamental/makro atau akumulasi likuiditas.
-   - Cantumkan 2-3 contoh kode saham leader di sektor tersebut yang menarik untuk diperhatikan.
+   3–5 poin peluru (•) merangkum intisari berita finansial terpenting dari Kontan, CNBC Indonesia, dan Bisnis.com (sertakan kategori tag bila relevan seperti Dividen, Buyback, Makro/BI, atau UMA/Suspensi).
+3. *Rotasi, Setup Scanner & Sektor Unggulan:*
+   - Sebutkan 1-2 sektor terbaik hari ini yang didukung oleh katalis makro/likuiditas dan soroti saham dari *Hasil Quantified Scanner* (20D Breakout, Bull Flag, Reclaim SMA20, Oversold Bounce) bila tersedia — tegaskan bahwa hasil scanner adalah pencocokan aturan chart objektif, bukan rekomendasi beli membabi buta.
+   - Cantumkan 2-3 contoh kode saham dari daftar scanner atau leader sektor yang layak diuji lebih lanjut.
    - Sertakan ajakan aksi spesifik:
-     `💡 *Action Tip:* Ketik /analyze <TICKER> (misal: /analyze BBRI) untuk memicu analisis multi-agen mendalam.`
+     `💡 *Action Tip:* Ketik /scan untuk pindai ulang pasar, atau /analyze <TICKER> (misal: /analyze BBRI 50jt) untuk uji Time Machine & Lot Sizing.`
 
 Aturan Penulisan Telegram:
 - Bold judul metrik penting, harga, dan kode saham dengan SATU tanda bintang: *teks*. Jangan gunakan bintang ganda (**).
@@ -398,7 +406,8 @@ STYLE_EXAMPLE = """\
 
 def build_prompt(now: datetime, macro: dict[str, dict[str, Any]],
                  flows: dict[str, float],
-                 headlines: dict[str, list[dict[str, Any]]]) -> str:
+                 headlines: dict[str, list[dict[str, Any]]],
+                 scan_result: dict[str, Any] | None = None) -> str:
     now_day = DAYS_ID[now.weekday()]
     lines: list[str] = [
         f"WAKTU SAAT INI: {now_day}, {fmt_brief_date(now)}, {now:%H:%M} WIB (pra-pembukaan perdagangan BEI sebelum 09:00 WIB).",
@@ -433,6 +442,10 @@ def build_prompt(now: datetime, macro: dict[str, dict[str, Any]],
     else:
         lines.append("- N/A")
 
+    if scan_result is not None:
+        lines += ["", "HASIL QUANTIFIED SCANNER PASAR BEI (LQ45/IDX80):"]
+        lines.append(format_scanner_prompt_block(scan_result))
+
     lines += ["", "BERITA TERKINI DARI MEDIA KEUANGAN (KONTAN, CNBC, BISNIS):"]
     any_news = False
     for source, items in headlines.items():
@@ -443,8 +456,10 @@ def build_prompt(now: datetime, macro: dict[str, dict[str, Any]],
         any_news = True
         for item in items:
             stamp = f"({item['published']:%d %b %H:%M} WIB) " if item.get("published") else ""
+            tags = item.get("tags") or []
+            tag_str = f"[{'/'.join(tags)}] " if tags else ""
             summary = f" — {item['summary']}" if item.get("summary") else ""
-            lines.append(f"- {stamp}{item['title']}{summary}")
+            lines.append(f"- {stamp}{tag_str}{item['title']}{summary}")
     if not any_news:
         lines.append("(Tidak ada berita tersedia hari ini - susun briefing berdasarkan data pasar saja.)")
 
@@ -454,7 +469,7 @@ def build_prompt(now: datetime, macro: dict[str, dict[str, Any]],
         "Tulis pre-market briefing dalam Bahasa Indonesia institusional yang padat, rapi, dan mudah dibaca di ponsel:",
         "1. Makro & Pasar Global (IHSG, USD/IDR, Emas, Minyak, Likuiditas Sektor)",
         "2. Radar Berita & Katalis Utama Hari Ini (3-5 poin berita tajam dari RSS)",
-        "3. Rotasi & Rekomendasi Sektor Unggulan (pilih sektor unggulan + 2-3 saham leader + instruksi /analyze <TICKER>)",
+        "3. Rotasi & Rekomendasi Sektor Unggulan (pilih sektor unggulan + soroti saham hit scanner/leader + instruksi /analyze <TICKER>)",
         "Output HANYA teks brief sesuai template berikut:",
         "",
         BRIEF_TEMPLATE.format(date=fmt_brief_date(now)),
@@ -529,7 +544,8 @@ def enforce_brief_format(text: str, header: str) -> str:
 # --------------------------------------------------------------------------- #
 def build_fallback_brief(header: str, macro: dict[str, dict[str, Any]],
                          headlines: dict[str, list[dict[str, Any]]],
-                         flows: dict[str, float] | None = None) -> str:
+                         flows: dict[str, float] | None = None,
+                         scan_result: dict[str, Any] | None = None) -> str:
     ihsg = macro.get("IHSG", {})
     fx = macro.get("USD/IDR", {})
     gold = macro.get("Gold (Emas)", {})
@@ -547,13 +563,15 @@ def build_fallback_brief(header: str, macro: dict[str, dict[str, Any]],
     ]
     if flows:
         flow_parts = [f"{sec} ({fmt_pct(pct)})" for sec, pct in sorted(flows.items(), key=lambda kv: kv[1], reverse=True)]
-        parts.append(f"• *Likuiditas Sektoral:* " + ", ".join(flow_parts[:4]))
+        parts.append("• *Likuiditas Sektoral:* " + ", ".join(flow_parts[:4]))
 
     top_news = [item for items in headlines.values() for item in items[:2]]
     if top_news:
         parts += ["", "*Radar Berita & Katalis Utama Hari Ini:*"]
         for i in top_news[:4]:
-            parts.append(f"• *{escape_md(i['source'])}:* {escape_md(i['title'])}")
+            tags = i.get("tags") or []
+            tag_str = f"[{'/'.join(tags)}] " if tags else ""
+            parts.append(f"• *{escape_md(i['source'])}:* {escape_md(tag_str + i['title'])}")
 
     top_sector = max(flows.items(), key=lambda kv: kv[1])[0] if flows else "Perbankan"
     proxies = ", ".join([t.replace(".JK", "") for t in SECTOR_LEADER_PROXIES.get(top_sector, ["BBCA", "BBRI"])[:3]])
@@ -561,84 +579,18 @@ def build_fallback_brief(header: str, macro: dict[str, dict[str, Any]],
         "",
         "*Rotasi & Rekomendasi Sektor Unggulan:*",
         f"📊 *{top_sector}:* Menunjukkan momentum likuiditas terbaik ({fmt_pct(flows.get(top_sector, 0.0)) if flows else 'N/A'}). Saham leader: *{proxies}*.",
+    ]
+
+    if scan_result and scan_result.get("hits"):
+        top_hits = scan_result["hits"][:4]
+        hit_summary = ", ".join(f"*{h['ticker']}* ({h['setups'][0]})" for h in top_hits)
+        parts.append(f"• *Hit Scanner IDX80:* {hit_summary}")
+
+    parts += [
         "",
-        "💡 *Action Tip:* Ketik `/analyze <TICKER>` (misal: `/analyze BBRI`) untuk memicu analisis multi-agen mendalam.",
+        "💡 *Action Tip:* Ketik `/scan` untuk pindai pasar, atau `/analyze <TICKER>` (misal: `/analyze BBRI 50jt`) untuk uji Time Machine & Lot Sizing.",
     ]
     return "\n".join(parts)
-
-
-# --------------------------------------------------------------------------- #
-# Telegram delivery
-# --------------------------------------------------------------------------- #
-def strip_markdown(text: str) -> str:
-    text = re.sub(r"\\([_*`\[])", r"\1", text)
-    return re.sub(r"[*`]", "", text)
-
-
-def split_message(text: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
-    if len(text) <= limit:
-        return [text]
-    chunks, current = [], ""
-    for line in text.splitlines(keepends=True):
-        if len(current) + len(line) > limit and current:
-            chunks.append(current.rstrip())
-            current = ""
-        while len(line) > limit:
-            chunks.append(line[:limit])
-            line = line[limit:]
-        current += line
-    if current.strip():
-        chunks.append(current.rstrip())
-    return chunks
-
-
-def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True,
-    }
-    for attempt in range(1, attempts + 1):
-        try:
-            resp = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
-        except requests.RequestException as exc:
-            log.warning("Telegram network error (attempt %d): %s",
-                        attempt, str(exc).replace(token, "***"))
-            time.sleep(2 ** attempt)
-            continue
-
-        if resp.ok:
-            return
-
-        try:
-            body = resp.json()
-        except ValueError:
-            body = {}
-        description = str(body.get("description", resp.text[:200]))
-
-        if resp.status_code == 429:
-            wait = int(body.get("parameters", {}).get("retry_after", 5))
-            log.warning("Telegram rate limited; retrying in %ss", wait)
-            time.sleep(wait)
-            continue
-        if resp.status_code == 400 and "parse" in description.lower() and "parse_mode" in payload:
-            log.warning("Telegram rejected Markdown (%s); resending as plain text.", description)
-            payload = {"chat_id": chat_id, "text": strip_markdown(text),
-                       "disable_web_page_preview": True}
-            continue
-        if resp.status_code >= 500:
-            time.sleep(2 ** attempt)
-            continue
-        raise RuntimeError(f"Telegram API error {resp.status_code}: {description}")
-    raise RuntimeError("Telegram delivery failed after retries")
-
-
-def send_telegram(text: str, token: str, chat_id: str) -> None:
-    for chunk in split_message(text):
-        _send_chunk(chunk, token, chat_id)
-    log.info("Brief delivered to Telegram.")
 
 
 # --------------------------------------------------------------------------- #
@@ -655,17 +607,23 @@ def main() -> int:
         log.error("BOT_TOKEN and CHAT_ID must be set (or use DRY_RUN=1).")
         return 1
 
-    log.info("Building pure macro & sector morning brief for %s WIB", now.strftime("%Y-%m-%d %H:%M"))
+    log.info("Building pure macro, sector & scanner morning brief for %s WIB", now.strftime("%Y-%m-%d %H:%M"))
 
     headlines = gather_headlines()
     macro = {label: summarize_symbol(sym) for label, sym in MACRO_SYMBOLS.items()}
     flows = calculate_sector_liquidity_flows()
 
+    scan_result: dict[str, Any] | None = None
+    try:
+        scan_result = scan_idx_market(universe="idx80")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("IDX80 scanner failed in morning brief (continuing without scanner hits): %s", exc)
+
     header = f"🌅 *Morning Briefing - {fmt_brief_date(now)}*"
     brief: str | None = None
     if gemini_key:
         try:
-            prompt = build_prompt(now, macro, flows, headlines)
+            prompt = build_prompt(now, macro, flows, headlines, scan_result=scan_result)
             brief = enforce_brief_format(synthesize_brief(prompt, gemini_key), header)
         except Exception as exc:  # noqa: BLE001
             log.error("AI synthesis failed, falling back to data snapshot: %s", exc)
@@ -673,7 +631,7 @@ def main() -> int:
         log.error("GEMINI_API_KEY is not set - sending data-only fallback brief.")
 
     if not brief:
-        brief = build_fallback_brief(header, macro, headlines, flows=flows)
+        brief = build_fallback_brief(header, macro, headlines, flows=flows, scan_result=scan_result)
 
     if dry_run:
         print("\n" + "=" * 60 + "\n" + brief + "\n" + "=" * 60)

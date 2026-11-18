@@ -1,0 +1,100 @@
+name: Paper Trading Ledger
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Action: status, buy, sell, or reset"
+        required: true
+        type: string
+        default: "status"
+      ticker:
+        description: "IDX ticker (or capital for reset, e.g. 100jt)"
+        required: false
+        type: string
+        default: ""
+      price:
+        description: "Execution price in IDR (optional on sell for market close)"
+        required: false
+        type: string
+        default: ""
+      lots:
+        description: "Number of lots (1 lot = 100 shares)"
+        required: false
+        type: string
+        default: ""
+      stop:
+        description: "Stop loss price (optional)"
+        required: false
+        type: string
+        default: ""
+      target:
+        description: "Take profit price (optional)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Print ledger message instead of sending to Telegram"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-ledger
+  cancel-in-progress: false
+
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Jakarta
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Fallback persistence when PAPER_GIST_ID is not configured
+      - name: Restore cached paper ledger
+        uses: actions/cache/restore@v4
+        with:
+          path: paper_trades.json
+          key: paper-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            paper-ledger-
+
+      - name: Run Paper Trading Ledger
+        env:
+          PAPER_COMMAND: ${{ inputs.command }}
+          PAPER_TICKER: ${{ inputs.ticker }}
+          PAPER_PRICE: ${{ inputs.price }}
+          PAPER_LOTS: ${{ inputs.lots }}
+          PAPER_STOP: ${{ inputs.stop }}
+          PAPER_TARGET: ${{ inputs.target }}
+          PAPER_GIST_ID: ${{ secrets.PAPER_GIST_ID }}
+          PAPER_GIST_TOKEN: ${{ secrets.PAPER_GIST_TOKEN }}
+          PORTFOLIO_BUDGET_IDR: ${{ secrets.PORTFOLIO_BUDGET_IDR || vars.PORTFOLIO_BUDGET_IDR }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: python paper_ledger.py
+
+      - name: Save paper ledger cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: paper_trades.json
+          key: paper-ledger-${{ github.run_id }}-${{ github.run_attempt }}

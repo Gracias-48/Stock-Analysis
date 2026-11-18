@@ -3,7 +3,8 @@
     "description": "Personal IDX watchlist. Tickers are stored WITHOUT the .JK suffix; the engines append it automatically for Yahoo Finance.",
     "currency": "IDR",
     "thresholds_basis": "Defaults calibrated on Oct 10, 2026 closes (~8-10% below / ~10-12% above last price, aligned to IDX tick sizes). Adjust to your own plan.",
-    "rsi_oversold": 30
+    "rsi_oversold": 30,
+    "move_alert_pct": 3.5
   },
   "stocks": [
     {

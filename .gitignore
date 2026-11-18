@@ -1,5 +1,8 @@
-# Runtime state (persisted via GitHub Actions cache, never committed)
+# Runtime state (persisted via GitHub Actions cache / Private Gist, never committed)
 daily_alerts.log
+paper_trades.json
+*.local.json
+trader/
 
 # Secrets
 .env

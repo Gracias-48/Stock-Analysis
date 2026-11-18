@@ -1,25 +1,30 @@
 /**
  * Cloudflare Worker: Telegram Webhook to GitHub Actions Dispatcher
- * Project: IDX Stock Intelligence - Triple-Engine Multi-Agent System
+ * Project: IDX Stock Intelligence - Triple-Engine Quantitative System
  *
  * Responsibilities:
  * 1. Listens for incoming webhook updates from Telegram Bot.
- * 2. Catches commands: `/analyze <TICKER>`, `/analisis <TICKER>`, `/stock <TICKER>`.
- * 3. Sends an immediate acknowledgement message back to the Telegram chat.
- * 4. Triggers the GitHub Actions workflow `deep_agent.yml` via GitHub REST API.
+ * 2. Catches commands:
+ *    - `/analyze <TICKER> [MODAL]` (or `/analisis`, `/stock`) -> dispatches `deep_agent.yml`
+ *    - `/scan [idx80|lq45]` -> dispatches `scanner.yml`
+ *    - `/paper` -> dispatches `paper_trade.yml` (status)
+ *    - `/paperbuy <TICKER> <PRICE> <LOTS> [SL] [TP]` -> dispatches `paper_trade.yml` (buy)
+ *    - `/papersell <TICKER> [PRICE] [LOTS]` -> dispatches `paper_trade.yml` (sell)
+ *    - `/paperreset [MODAL]` -> dispatches `paper_trade.yml` (reset)
+ * 3. Sends an immediate acknowledgement message back to Telegram.
+ * 4. Triggers GitHub Actions workflows via GitHub REST API.
  *
  * Required Cloudflare Worker Environment Variables / Secrets:
- * - BOT_TOKEN: Telegram Bot Token (e.g. "123456789:ABCdefGhIJKlmNoPQRstuVWXyz")
- * - GITHUB_PAT: GitHub Personal Access Token (classic with `repo` or fine-grained with `actions:write`)
+ * - BOT_TOKEN: Telegram Bot Token
+ * - GITHUB_PAT: GitHub Personal Access Token (`repo` or `actions:write`)
  * - GITHUB_REPO: "Owner/Repo" format (e.g. "Gracias-48/Stock-Analysis")
  * - GITHUB_REF: Branch name (Default: "main")
- * - ALLOWED_CHAT_ID: (Optional) Limit execution to your personal Telegram Chat ID for security
- * - SECRET_TOKEN: (Optional) Secret token configured in Telegram webhook for request verification
+ * - ALLOWED_CHAT_ID: (Optional) Limit execution to your personal Telegram Chat ID
+ * - SECRET_TOKEN: (Optional) X-Telegram-Bot-Api-Secret-Token verification
  */
 
 export default {
   async fetch(request, env, ctx) {
-    // Only accept POST requests from Telegram
     if (request.method !== "POST") {
       return new Response(JSON.stringify({ status: "ok", message: "IDX Stock Agent Webhook Active" }), {
         status: 200,
@@ -27,7 +32,6 @@ export default {
       });
     }
 
-    // Optional secret token verification
     if (env.SECRET_TOKEN) {
       const headerToken = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
       if (headerToken !== env.SECRET_TOKEN) {
@@ -46,7 +50,6 @@ export default {
       const chatId = message.chat.id;
       const text = message.text.trim();
 
-      // Security check: Restrict access if ALLOWED_CHAT_ID is set
       if (env.ALLOWED_CHAT_ID && String(chatId) !== String(env.ALLOWED_CHAT_ID)) {
         await sendTelegramMessage(
           env.BOT_TOKEN,
@@ -56,22 +59,25 @@ export default {
         return new Response("OK", { status: 200 });
       }
 
-      // Command regex match: /analyze <TICKER>, /analisis <TICKER>, /stock <TICKER>
-      const analyzeMatch = text.match(/^\/(?:analyze|analisis|stock)(?:@\w+)?(?:\s+([A-Za-z0-9]+))?$/i);
       const helpMatch = text.match(/^\/(?:start|help)(?:@\w+)?$/i);
+      const analyzeMatch = text.match(/^\/(?:analyze|analisis|stock)(?:@\w+)?(?:\s+([A-Za-z0-9.]+)(?:\s+([A-Za-z0-9.,]+))?)?$/i);
+      const scanMatch = text.match(/^\/scan(?:@\w+)?(?:\s+(idx80|lq45))?$/i);
+      const paperStatusMatch = text.match(/^\/paper(?:@\w+)?$/i);
+      const paperBuyMatch = text.match(/^\/paperbuy(?:@\w+)?(?:\s+(\S+)(?:\s+(\S+))?(?:\s+(\S+))?(?:\s+(\S+))?(?:\s+(\S+))?)?$/i);
+      const paperSellMatch = text.match(/^\/papersell(?:@\w+)?(?:\s+(\S+)(?:\s+(\S+))?(?:\s+(\S+))?)?$/i);
+      const paperResetMatch = text.match(/^\/paperreset(?:@\w+)?(?:\s+(\S+))?$/i);
 
       if (helpMatch) {
         const welcomeText =
-          `🤖 *IDX Stock Intelligence — Triple-Engine Multi-Agent*\n\n` +
-          `Sistem analisis saham berbasis AI Gemini & LangGraph Multi-Agent.\n\n` +
+          `🤖 *IDX Stock Intelligence — Quantitative Multi-Agent*\n\n` +
           `📌 *Perintah Tersedia:*\n` +
-          `• \`/analyze <TICKER>\` — Menjalankan deep-dive 7-node LangGraph untuk 1 saham BEI.\n` +
-          `  _Contoh: \`/analyze BBRI\` atau \`/analyze ANTM\`_\n` +
-          `• \`/help\` — Menampilkan panduan ini.\n\n` +
-          `⚡ *3 Mesin Utama:*\n` +
-          `1. *Morning Brief* (08:25 WIB): Radar Makro, Likuiditas Sektor & Berita.\n` +
-          `2. *Price Sentry* (Tiap 15 mnt jam bursa): Pemantau Level Kritis Watchlist.\n` +
-          `3. *Deep Agent* (On-Demand): 4 Analis + Debat Bull vs Bear + Trader Plan + Keputusan Portofolio.`;
+          `• \`/analyze <TICKER> [MODAL]\` — Deep-dive + Time Machine + Lot Sizing BEI.\n` +
+          `  _Contoh: \`/analyze BBRI\` atau \`/analyze BBRI 50jt\`_\n` +
+          `• \`/scan [idx80|lq45]\` — Pindai breakout 20H, bull flag, reclaim SMA20 & oversold bounce.\n` +
+          `• \`/paper\` — Cek status ekuitas, posisi terbuka & win-rate Paper Trade.\n` +
+          `• \`/paperbuy <TICKER> <HARGA> <LOT> [SL] [TP]\` — Catat simulasi beli manual.\n` +
+          `• \`/papersell <TICKER> [HARGA] [LOT]\` — Tutup simulasi posisi & hitung R-multiple.\n` +
+          `• \`/paperreset [MODAL]\` — Reset saldo paper ledger (default Rp 100 jt).`;
 
         await sendTelegramMessage(env.BOT_TOKEN, chatId, welcomeText);
         return new Response("OK", { status: 200 });
@@ -79,35 +85,100 @@ export default {
 
       if (analyzeMatch) {
         const tickerRaw = analyzeMatch[1];
+        const budgetRaw = analyzeMatch[2] || "";
 
         if (!tickerRaw) {
           await sendTelegramMessage(
             env.BOT_TOKEN,
             chatId,
             `⚠️ *Format Perintah Kurang Lengkap*\n\n` +
-            `Gunakan: \`/analyze <KODE_SAHAM>\`\n` +
-            `Contoh: \`/analyze BBRI\` atau \`/analyze ANTM\``
+            `Gunakan: \`/analyze <KODE_SAHAM> [MODAL]\`\n` +
+            `Contoh: \`/analyze BBRI\` atau \`/analyze BBRI 50jt\``
           );
           return new Response("OK", { status: 200 });
         }
 
         const ticker = tickerRaw.toUpperCase();
-
-        // 1. Send immediate confirmation to user
+        const modalNote = budgetRaw ? `\n• 💰 Sizing untuk modal: *${budgetRaw}*` : "";
         const ackText =
           `⏳ *Tim Agen Multi-Agent sedang menganalisis ${ticker}...*\n\n` +
-          `Alur kerja LangGraph telah dipicu di GitHub Actions:\n` +
-          `• 🔬 Technical, Fundamental, Flow & News Analyst\n` +
-          `• ⚔️ Bull vs Bear Researcher Debate\n` +
-          `• 📋 Research Manager & Trader Entry/TP/SL Plan\n` +
-          `• 🛡️ Portfolio Manager Final 5-Tier Decision\n\n` +
-          `_Laporan eksekutif akan dikirimkan otomatis ke sini dalam 1-2 menit._`;
+          `Pipeline GitHub Actions sedang berjalan:\n` +
+          `• 🔬 Technical, Fundamental, Flow & News Tagging\n` +
+          `• ⚔️ Bull vs Bear Debate + Fraksi Harga & Lot Gatekeeper\n` +
+          `• ⏱️ Time Machine 10.000x Simulasi + Portfolio Decision${modalNote}\n\n` +
+          `_Laporan eksekutif dikirim otomatis dalam 1–2 menit._`;
 
         await sendTelegramMessage(env.BOT_TOKEN, chatId, ackText);
+        const inputs = budgetRaw ? { ticker, budget: budgetRaw } : { ticker };
+        ctx.waitUntil(triggerGitHubDispatch(env, "deep_agent.yml", inputs, chatId, `Analisis ${ticker}`));
+        return new Response("OK", { status: 200 });
+      }
 
-        // 2. Dispatch GitHub Actions workflow
-        ctx.waitUntil(triggerGitHubDispatch(env, ticker, chatId));
+      if (scanMatch) {
+        const universe = (scanMatch[1] || "idx80").toLowerCase();
+        await sendTelegramMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `📡 *Memindai Pasar BEI (${universe.toUpperCase()})...*\nMencari 20D Breakout, Bull Flag, Reclaim SMA20 & Oversold Bounce.`
+        );
+        ctx.waitUntil(triggerGitHubDispatch(env, "scanner.yml", { universe }, chatId, `Scanner ${universe.toUpperCase()}`));
+        return new Response("OK", { status: 200 });
+      }
 
+      if (paperStatusMatch) {
+        await sendTelegramMessage(env.BOT_TOKEN, chatId, `💼 *Mengambil status Paper Ledger & harga pasar terkini...*`);
+        ctx.waitUntil(triggerGitHubDispatch(env, "paper_trade.yml", { command: "status" }, chatId, "Paper Status"));
+        return new Response("OK", { status: 200 });
+      }
+
+      if (paperBuyMatch) {
+        const [, ticker, price, lots, stop, target] = paperBuyMatch;
+        if (!ticker || !price || !lots) {
+          await sendTelegramMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `⚠️ *Format Paper Buy:*\n\`/paperbuy <TICKER> <HARGA> <LOT> [SL] [TP]\`\nContoh: \`/paperbuy BBRI 2910 10 2750 3450\``
+          );
+          return new Response("OK", { status: 200 });
+        }
+        const inputs = {
+          command: "buy",
+          ticker: ticker.toUpperCase(),
+          price,
+          lots,
+          stop: stop || "",
+          target: target || "",
+        };
+        await sendTelegramMessage(env.BOT_TOKEN, chatId, `⏳ *Mencatat Paper Buy ${inputs.ticker} (${lots} lot @ ${price})...*`);
+        ctx.waitUntil(triggerGitHubDispatch(env, "paper_trade.yml", inputs, chatId, `Paper Buy ${inputs.ticker}`));
+        return new Response("OK", { status: 200 });
+      }
+
+      if (paperSellMatch) {
+        const [, ticker, price, lots] = paperSellMatch;
+        if (!ticker) {
+          await sendTelegramMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `⚠️ *Format Paper Sell:*\n\`/papersell <TICKER> [HARGA] [LOT]\`\nContoh: \`/papersell BBRI 3250\` atau \`/papersell BBRI\``
+          );
+          return new Response("OK", { status: 200 });
+        }
+        const inputs = {
+          command: "sell",
+          ticker: ticker.toUpperCase(),
+          price: price || "",
+          lots: lots || "",
+        };
+        await sendTelegramMessage(env.BOT_TOKEN, chatId, `⏳ *Memproses Paper Sell ${inputs.ticker}...*`);
+        ctx.waitUntil(triggerGitHubDispatch(env, "paper_trade.yml", inputs, chatId, `Paper Sell ${inputs.ticker}`));
+        return new Response("OK", { status: 200 });
+      }
+
+      if (paperResetMatch) {
+        const cap = paperResetMatch[1] || "100jt";
+        await sendTelegramMessage(env.BOT_TOKEN, chatId, `⏳ *Mereset Paper Ledger (Modal ${cap})...*`);
+        ctx.waitUntil(triggerGitHubDispatch(env, "paper_trade.yml", { command: "reset", ticker: cap }, chatId, "Paper Reset"));
         return new Response("OK", { status: 200 });
       }
 
@@ -119,9 +190,6 @@ export default {
   },
 };
 
-/**
- * Sends a Markdown formatted message to Telegram
- */
 async function sendTelegramMessage(botToken, chatId, text) {
   if (!botToken || !chatId) return;
 
@@ -142,10 +210,7 @@ async function sendTelegramMessage(botToken, chatId, text) {
   }
 }
 
-/**
- * Triggers the GitHub Actions workflow_dispatch event
- */
-async function triggerGitHubDispatch(env, ticker, chatId) {
+async function triggerGitHubDispatch(env, workflowFile, inputs, chatId, label) {
   const repo = env.GITHUB_REPO || "Gracias-48/Stock-Analysis";
   const ref = env.GITHUB_REF || "main";
   const pat = env.GITHUB_PAT;
@@ -155,13 +220,12 @@ async function triggerGitHubDispatch(env, ticker, chatId) {
     await sendTelegramMessage(
       env.BOT_TOKEN,
       chatId,
-      `❌ *Gagal Memicu Analisis ${ticker}*\n` +
-      `Variabel \`GITHUB_PAT\` belum disetel pada Cloudflare Worker Secrets.`
+      `❌ *Gagal Memicu ${label}*\nVariabel \`GITHUB_PAT\` belum disetel pada Cloudflare Worker Secrets.`
     );
     return;
   }
 
-  const url = `https://api.github.com/repos/${repo}/actions/workflows/deep_agent.yml/dispatches`;
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflowFile}/dispatches`;
 
   try {
     const response = await fetch(url, {
@@ -173,23 +237,18 @@ async function triggerGitHubDispatch(env, ticker, chatId) {
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        ref: ref,
-        inputs: {
-          ticker: ticker,
-        },
-      }),
+      body: JSON.stringify({ ref, inputs }),
     });
 
     if (response.status === 204) {
-      console.log(`Successfully dispatched deep_agent.yml for ${ticker}`);
+      console.log(`Successfully dispatched ${workflowFile} for ${label}`);
     } else {
       const errorText = await response.text();
       console.error(`GitHub API error (${response.status}):`, errorText);
       await sendTelegramMessage(
         env.BOT_TOKEN,
         chatId,
-        `⚠️ *Gagal Memulai Workflow GitHub Actions*\n` +
+        `⚠️ *Gagal Memulai Workflow (${workflowFile})*\n` +
         `Status: ${response.status}\nRespon: \`${errorText.slice(0, 150)}\``
       );
     }

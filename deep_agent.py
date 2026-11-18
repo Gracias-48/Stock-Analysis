@@ -49,6 +49,21 @@ from google.genai import types
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
+from idx_quant import (
+    DEFAULT_HORIZON_DAYS,
+    DEFAULT_REPLAYS,
+    DEFAULT_SEED,
+    parse_budget_str,
+    replay_historical_setup,
+    resolve_risk_config,
+    run_swing_time_machine,
+    send_telegram,
+    size_idx_position,
+    split_message,
+    tag_news_headline,
+    validate_and_normalize_plan,
+)
+
 # --------------------------------------------------------------------------- #
 # Configuration & Setup
 # --------------------------------------------------------------------------- #
@@ -72,7 +87,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [deep_agent] %(message)s",
+    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
     stream=sys.stdout,
 )
 log = logging.getLogger("deep_agent")
@@ -105,6 +120,14 @@ def normalize_ticker(raw: str) -> tuple[str, str]:
     return cleaned, f"{cleaned}.JK"
 
 
+def split_ticker_and_budget(raw_ticker: str, raw_budget: str = "") -> tuple[str, str]:
+    """Allow passing 'BBRI 50jt' via TARGET_TICKER or separate budget arg."""
+    parts = (raw_ticker or "").strip().split()
+    ticker_part = parts[0] if parts else "BBRI"
+    budget_part = raw_budget.strip() or (" ".join(parts[1:]) if len(parts) > 1 else "")
+    return ticker_part, budget_part
+
+
 # --------------------------------------------------------------------------- #
 # State Definition
 # --------------------------------------------------------------------------- #
@@ -114,15 +137,22 @@ class AgentState(TypedDict, total=False):
     company_name: str
     sector: str
     as_of: str
+    quote_freshness: str
+    budget_input: str
     watchlist_entry: dict[str, Any] | None
+    ohlcv_records: list[dict[str, float]]
     technical: dict[str, Any]
     fundamentals: dict[str, Any]
     news: list[dict[str, Any]]
+    unusual_move_note: str
     volume_flow: dict[str, Any]
     macro_context: dict[str, Any]
     bull_thesis: str
     bear_thesis: str
     trader_plan: dict[str, Any]
+    risk_check: dict[str, Any]
+    time_machine: dict[str, Any]
+    history_backtest: dict[str, Any]
     portfolio_decision: dict[str, Any]
     report_text: str
 
@@ -226,9 +256,12 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
         "atr_14": None, "high_52w": None, "low_52w": None,
         "dist_52w_high_pct": None, "dist_52w_low_pct": None,
     }
+    as_of_str = datetime.now(WIB).strftime("%Y-%m-%d")
+    quote_freshness = "Data harga belum tersedia"
+    ohlcv_records: list[dict[str, float]] = []
 
     try:
-        df = yf.Ticker(symbol).history(period="1y", interval="1d", auto_adjust=False, actions=False)
+        df = yf.Ticker(symbol).history(period="2y", interval="1d", auto_adjust=False, actions=False)
         if df is not None and not df.empty and "Close" in df.columns:
             df = df.dropna(subset=["Close"])
             if "Volume" in df.columns and (df["Volume"] > 0).any():
@@ -240,7 +273,19 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
 
             price = float(closes.iloc[-1])
             tech["price"] = price
-            state["as_of"] = df.index[-1].strftime("%Y-%m-%d")
+            as_of_str = df.index[-1].strftime("%Y-%m-%d")
+            today_wib = datetime.now(WIB).strftime("%Y-%m-%d")
+            if as_of_str == today_wib:
+                quote_freshness = f"Bar harian {as_of_str} (data Yahoo Finance bersifat delayed, bukan real-time)"
+            else:
+                quote_freshness = f"Penutupan terakhir per {as_of_str} (di luar sesi / data belum ter-update ke hari ini)"
+
+            if {"Open", "High", "Low", "Close"}.issubset(df.columns):
+                cols_keep = ["Open", "High", "Low", "Close"] + (["Volume"] if "Volume" in df.columns else [])
+                ohlcv_records = [
+                    {str(k): float(v) for k, v in row.items()}
+                    for row in df[cols_keep].tail(520).to_dict(orient="records")
+                ]
 
             if len(closes) >= 2:
                 prev = float(closes.iloc[-2])
@@ -268,9 +313,9 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
                 if atr_s is not None and not atr_s.empty:
                     tech["atr_14"] = float(atr_s.iloc[-1])
 
-            # 52-week High/Low
-            high_52w = float(highs.max())
-            low_52w = float(lows.min())
+            # 52-week High/Low (last ~252 trading bars)
+            high_52w = float(highs.tail(252).max())
+            low_52w = float(lows.tail(252).min())
             tech["high_52w"] = high_52w
             tech["low_52w"] = low_52w
             if high_52w > 0:
@@ -280,7 +325,12 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         log.warning("Technical analysis failed for %s: %s", symbol, exc)
 
-    return {"technical": tech}
+    return {
+        "technical": tech,
+        "as_of": as_of_str,
+        "quote_freshness": quote_freshness,
+        "ohlcv_records": ohlcv_records,
+    }
 
 
 def fundamentals_analyst(state: AgentState) -> dict[str, Any]:
@@ -363,9 +413,19 @@ def news_analyst(state: AgentState) -> dict[str, Any]:
                 title = clean_text(entry.get("title"), 180)
                 title = re.split(r"\s+-\s+Bisnis|\s+-\s+CNBC|\s+-\s+Kontan|\s+-\s+Detik", title)[0].strip()
                 if title:
-                    news_items.append({"title": title})
+                    tags = tag_news_headline(title)
+                    news_items.append({"title": title, "tags": tags})
     except Exception as exc:  # noqa: BLE001
         log.warning("News fetch failed for %s: %s", ticker, exc)
+
+    # Check unusual move without news
+    change_1d = state.get("technical", {}).get("change_1d")
+    unusual_move_note = ""
+    if is_num(change_1d) and abs(float(change_1d)) >= 3.0 and not news_items:
+        unusual_move_note = (
+            f"Pergerakan tajam ({float(change_1d):+.2f}%) tanpa berita RSS terbaru — "
+            "waspadai pengumuman keterbukaan informasi / UMA BEI."
+        )
 
     # Macro IHSG context
     macro_context = {"ihsg_close": None, "ihsg_change": None}
@@ -379,7 +439,11 @@ def news_analyst(state: AgentState) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         log.warning("Macro IHSG fetch failed: %s", exc)
 
-    return {"news": news_items, "macro_context": macro_context}
+    return {
+        "news": news_items,
+        "macro_context": macro_context,
+        "unusual_move_note": unusual_move_note,
+    }
 
 
 def volume_flow_analyst(state: AgentState) -> dict[str, Any]:
@@ -463,11 +527,25 @@ Output HANYA JSON murni tanpa markdown code block.
     return {"bull_thesis": bull_thesis, "bear_thesis": bear_thesis}
 
 
+def _parse_entry_bounds(entry_range: str, fallback_low: float, fallback_high: float, ref_price: float) -> tuple[float, float]:
+    nums: list[float] = []
+    for match in re.findall(r"(?:rp\.?\s*)?(\d[\d.,]*)", entry_range or "", flags=re.I):
+        val = parse_budget_str(match)
+        if val is not None and (0.25 * ref_price) <= val <= (2.5 * ref_price):
+            nums.append(val)
+    if len(nums) >= 2:
+        return min(nums[0], nums[1]), max(nums[0], nums[1])
+    if len(nums) == 1:
+        return nums[0], nums[0]
+    return fallback_low, fallback_high
+
+
 def trader_proposal_node(state: AgentState) -> dict[str, Any]:
     ticker = state["ticker"]
     log.info("Research Manager & Trader generating Trade Proposal for %s...", ticker)
     t = state.get("technical", {})
-    price = float(t.get("price") or 1000.0)
+    price_missing = not is_num(t.get("price"))
+    price = float(t["price"]) if not price_missing else 1000.0
     atr = float(t.get("atr_14") or price * 0.03)
     sma20 = float(t.get("sma_20") or price)
     w = state.get("watchlist_entry")
@@ -496,18 +574,20 @@ Target Price dan Stop Loss harus berupa angka floating point / integer bulat (ta
     # Deterministic fallback plan
     target_price = round(price + (1.8 * atr), 0)
     stop_loss = round(price - (1.0 * atr), 0)
-    if w and is_num(w.get("sell_above")) and float(w["sell_above"]) > price:
-        target_price = float(w["sell_above"])
-    if w and is_num(w.get("stop_loss")) and float(w["stop_loss"]) < price:
-        stop_loss = float(w["stop_loss"])
+    if not price_missing:
+        if w and is_num(w.get("sell_above")) and float(w["sell_above"]) > price:
+            target_price = float(w["sell_above"])
+        if w and is_num(w.get("stop_loss")) and float(w["stop_loss"]) < price:
+            stop_loss = float(w["stop_loss"])
 
     upside = max(target_price - price, 1.0)
     downside = max(price - stop_loss, 1.0)
     rr_ratio = round(upside / downside, 2)
 
+    default_low = round(max(1.0, price - atr * 0.5), 0)
     trader_plan = TraderPlan(
-        action="Akumulasi Beli" if price <= (sma20 * 1.02) else "Hold / Buy on Pullback",
-        entry_range=f"Rp {price - atr*0.5:,.0f} - Rp {price:,.0f}",
+        action="Data Harga Tidak Tersedia" if price_missing else ("Akumulasi Beli" if price <= (sma20 * 1.02) else "Hold / Buy on Pullback"),
+        entry_range=f"Rp {default_low:,.0f} - Rp {price:,.0f}",
         target_price=target_price,
         stop_loss=stop_loss,
         risk_reward_ratio=rr_ratio,
@@ -515,32 +595,138 @@ Target Price dan Stop Loss harus berupa angka floating point / integer bulat (ta
         primary_risk="Penembusan ke bawah level stop loss jika sentimen makro memburuk.",
     )
 
-    try:
-        raw = call_gemini(prompt)
-        cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.M)
-        parsed = json.loads(cleaned)
-        trader_plan = TraderPlan.model_validate(parsed)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Trader proposal node failed; using deterministic fallback plan: %s", exc)
+    if not price_missing:
+        try:
+            raw = call_gemini(prompt)
+            cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.M)
+            parsed = json.loads(cleaned)
+            trader_plan = TraderPlan.model_validate(parsed)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Trader proposal node failed; using deterministic fallback plan: %s", exc)
 
-    return {"trader_plan": trader_plan.model_dump()}
+    # Post-LLM deterministic enforcement: BEI Fraksi Harga + exact R:R + Lot Sizing
+    el_raw, eh_raw = _parse_entry_bounds(trader_plan.entry_range, default_low, price, price)
+    norm = validate_and_normalize_plan(
+        entry_low=el_raw,
+        entry_high=eh_raw,
+        target_price=trader_plan.target_price,
+        stop_loss=trader_plan.stop_loss,
+        current_price=price,
+        atr=atr,
+    )
+    plan_dict = trader_plan.model_dump()
+    if price_missing:
+        plan_dict.update({
+            "entry_range": "N/A (Harga pasar tidak tersedia)",
+            "entry_mid": 0.0,
+            "target_price": 0.0,
+            "stop_loss": 0.0,
+            "risk_reward_ratio": 0.0,
+        })
+        risk_cfg = resolve_risk_config(state.get("budget_input"))
+        risk_check = {
+            "verdict": "BLOCK",
+            "reasons": ["Data harga pasar terkini tidak tersedia dari Yahoo Finance."],
+            "warnings": [],
+            "budget_idr": risk_cfg.budget_idr,
+            "is_custom_budget": risk_cfg.is_custom_budget,
+            "max_risk_pct": risk_cfg.max_risk_pct,
+            "max_risk_idr": risk_cfg.budget_idr * risk_cfg.max_risk_pct / 100.0,
+            "live_rr": 0.0,
+            "lots": 0,
+            "shares": 0,
+            "order_value_idr": 0.0,
+            "max_loss_idr": 0.0,
+            "limiting_factor": "data harga tidak tersedia",
+        }
+    else:
+        plan_dict.update({
+            "entry_range": norm["entry_range"],
+            "entry_mid": norm["entry_mid"],
+            "target_price": norm["target_price"],
+            "stop_loss": norm["stop_loss"],
+            "risk_reward_ratio": norm["risk_reward_ratio"],
+        })
+        risk_cfg = resolve_risk_config(state.get("budget_input"))
+        risk_check = size_idx_position(
+            entry_price=norm["entry_mid"],
+            stop_loss=norm["stop_loss"],
+            target_price=norm["target_price"],
+            current_price=price,
+            config=risk_cfg,
+        )
+
+    return {"trader_plan": plan_dict, "risk_check": risk_check}
+
+
+def time_machine_node(state: AgentState) -> dict[str, Any]:
+    ticker = state["ticker"]
+    log.info("Running IDX Swing Time Machine (10,000x replay) for %s...", ticker)
+    records = state.get("ohlcv_records") or []
+    plan = state.get("trader_plan", {})
+    t = state.get("technical", {})
+
+    price = float(t.get("price") or 1000.0)
+    entry = float(plan.get("entry_mid") or price)
+    stop = float(plan.get("stop_loss") or entry * 0.95)
+    target = float(plan.get("target_price") or entry * 1.10)
+
+    if not records:
+        return {
+            "time_machine": {"available": False, "reason": "Data historis OHLCV tidak tersedia."},
+            "history_backtest": {"available": False, "reason": "Data historis OHLCV tidak tersedia."},
+        }
+
+    df = pd.DataFrame(records)
+    tm_res = run_swing_time_machine(
+        df=df,
+        entry=entry,
+        stop=stop,
+        target=target,
+        horizon_days=DEFAULT_HORIZON_DAYS,
+        replays=DEFAULT_REPLAYS,
+        seed=DEFAULT_SEED,
+    )
+    rr = float(plan.get("risk_reward_ratio") or 1.5)
+    hist_res = replay_historical_setup(
+        df=df,
+        target_r=max(1.0, min(3.0, rr)),
+        horizon_days=DEFAULT_HORIZON_DAYS,
+    )
+    return {"time_machine": tm_res, "history_backtest": hist_res}
 
 
 def portfolio_manager_node(state: AgentState) -> dict[str, Any]:
     ticker = state["ticker"]
     log.info("Portfolio Manager rendering final 5-Tier Decision for %s...", ticker)
     plan = state.get("trader_plan", {})
+    risk = state.get("risk_check", {})
+    tm = state.get("time_machine", {})
     t = state.get("technical", {})
     f = state.get("fundamentals", {})
+
+    tm_summary = "N/A"
+    if tm.get("available"):
+        tm_summary = (
+            f"Target First: {tm['p_target']*100:.1f}%, Stop First: {tm['p_stop']*100:.1f}%, "
+            f"Neither: {tm['p_neither']*100:.1f}%, Avg R: {tm['avg_r']:+.3f}R ({tm['verdict']})"
+        )
+
+    risk_summary = f"{risk.get('verdict', 'N/A')} | Saran Lot: {risk.get('lots', 0)} lot | R:R Live: {risk.get('live_rr', 'N/A')}x"
+    if risk.get("reasons"):
+        risk_summary += " | Alasan Blokir: " + "; ".join(risk["reasons"])
 
     prompt = f"""\
 Anda adalah Senior Portfolio Manager yang bertanggung jawab atas keputusan alokasi aset modal.
 Evaluasi saham {ticker} melalui 3 perspektif risiko (Aggressive, Neutral, Conservative) dan berikan rating akhir menggunakan skala resmi 5-Tier:
 Pilihan Rating: "BUY", "OVERWEIGHT", "HOLD", "UNDERWEIGHT", atau "SELL".
+Jika Risk Gatekeeper berstatus BLOCK atau Time Machine sangat condong ke Stop Loss, WAJIB bersifat defensif (HOLD/UNDERWEIGHT) kecuali ada alasan fundamental sangat kuat.
 
 Data:
 - Trader Action: {plan.get('action')}
 - Target Jual: Rp {plan.get('target_price')}, Stop Loss: Rp {plan.get('stop_loss')}
+- Risk Gatekeeper: {risk_summary}
+- Simulasi Time Machine ({DEFAULT_HORIZON_DAYS}H, 10.000x): {tm_summary}
 - Rasio P/E: {f.get('pe')}x, PBV: {f.get('pbv')}x, RSI: {t.get('rsi_14')}
 
 Hasilkan output JSON valid:
@@ -548,15 +734,33 @@ Hasilkan output JSON valid:
   "rating": "OVERWEIGHT",
   "time_horizon": "2-6 minggu (Swing Trade)",
   "allocation_advice": "Alokasi 5-8% dari total portofolio saham",
-  "strategic_summary": "2-3 kalimat tajam menyimpulkan kelayakan investasi saham ini."
+  "strategic_summary": "2-3 kalimat tajam menyimpulkan kelayakan investasi saham ini termasuk fakta Time Machine & Risk Gate."
 }}
 Output HANYA JSON murni.
 """
+    blocked = risk.get("verdict") == "BLOCK"
+    tm_negative = tm.get("available") and ("Mengarah ke Stop Loss" in tm.get("verdict", ""))
+    default_rating = "HOLD" if (blocked or tm_negative) else ("OVERWEIGHT" if (f.get("pe") and float(f["pe"]) < 20) else "HOLD")
+    if blocked:
+        default_summary = f"Secara fundamental {ticker} memiliki valuasi terukur, namun Risk Gatekeeper memblokir entri ({'; '.join(risk.get('reasons', ['cek ulang R:R']))}). Disarankan menunggu level entry yang lebih ideal."
+    elif tm_negative:
+        default_summary = f"Meskipun valuasi {ticker} cukup wajar, simulasi Time Machine mencondongkan probabilitas ke Stop Loss dalam {DEFAULT_HORIZON_DAYS} hari bursa. Disarankan bersikap defensif atau memperlebar area entry."
+    else:
+        default_summary = f"Secara fundamental {ticker} memiliki valuasi yang wajar dengan risiko terukur dan dukungan probabilitas historis. Masuk bertahap sesuai ukuran Lot dan patuhi level Stop Loss."
+
     decision = PortfolioDecision(
-        rating="OVERWEIGHT" if (f.get("pe") and float(f["pe"]) < 20) else "HOLD",
+        rating=default_rating,
         time_horizon="2-6 minggu (Swing to Position Trade)",
-        allocation_advice="Alokasi maksimal 5-8% dari total modal",
-        strategic_summary=f"Secara fundamental {ticker} memiliki valuasi yang wajar dengan risiko terukur. Disarankan masuk bertahap dengan mematuhi level stop loss.",
+        allocation_advice=(
+            "0 Lot (Diblokir Risk Gatekeeper — tunggu harga di area beli ideal)"
+            if blocked
+            else (
+                f"{risk.get('lots', 0)} Lot (maks. {risk.get('max_risk_pct', 1.0):.1f}% risiko modal)"
+                if risk.get("lots")
+                else "Wait and See / 0 Lot"
+            )
+        ),
+        strategic_summary=default_summary,
     )
 
     try:
@@ -576,28 +780,92 @@ def report_assembler_node(state: AgentState) -> dict[str, Any]:
     f = state.get("fundamentals", {})
     v = state.get("volume_flow", {})
     plan = state.get("trader_plan", {})
+    risk = state.get("risk_check", {})
+    tm = state.get("time_machine", {})
+    hist = state.get("history_backtest", {})
     dec = state.get("portfolio_decision", {})
     news_items = state.get("news", [])
 
     news_text = ""
-    for n in news_items[:3]:
-        news_text += f"• {escape_md(n['title'])}\n"
+    for n in news_items[:4]:
+        tags = n.get("tags") or []
+        tag_prefix = f"[{'/'.join(tags)}] " if tags else ""
+        news_text += f"• {escape_md(tag_prefix + n['title'])}\n"
     if not news_text:
         news_text = "• Belum ada berita spesifik terbaru hari ini.\n"
+    if state.get("unusual_move_note"):
+        news_text += f"• ⚡ *{escape_md(state['unusual_move_note'])}*\n"
 
+    pe_str = f"{f['pe']}x" if is_num(f.get("pe")) else "N/A"
+    pbv_str = f"{f['pbv']}x" if is_num(f.get("pbv")) else "N/A"
+    vol_ratio_str = f"{v['vol_ratio_20d']}x" if is_num(v.get("vol_ratio_20d")) else "N/A"
     der_str = f"{f.get('der')}x" if is_num(f.get("der")) else "N/A"
     div_str = f"{f.get('div_yield')}%" if is_num(f.get("div_yield")) else "N/A"
     roe_str = f"{f.get('roe')}%" if is_num(f.get("roe")) else "N/A"
     rsi_str = f"{t.get('rsi_14'):.1f}" if is_num(t.get("rsi_14")) else "N/A"
 
+    # Risk Gate & Position Sizing Block
+    risk_block = ""
+    if risk:
+        gate_emoji = "✅" if risk.get("verdict") == "PASS" else "⛔"
+        cap_label = "Modal Anda" if risk.get("is_custom_budget") else "Benchmark Rp 100 Jt"
+        risk_block = (
+            f"\n🛡️ *Risk Gatekeeper & Lot Sizing ({cap_label}):*\n"
+            f"• *Status:* {gate_emoji} *{risk.get('verdict', 'N/A')}* (R:R Aktual: 1 : {risk.get('live_rr', plan.get('risk_reward_ratio', 'N/A'))})\n"
+            f"• *Ukuran Maksimal:* *{risk.get('lots', 0)} Lot* ({risk.get('shares', 0):,} lembar ≈ {fmt_rp(risk.get('order_value_idr'))})\n"
+            f"• *Maks. Rugi @ SL:* {fmt_rp(risk.get('max_loss_idr'))} (Batas {risk.get('max_risk_pct', 1.0):.1f}% = {fmt_rp(risk.get('max_risk_idr'))}, penentu: _{risk.get('limiting_factor', '-')}_)\n"
+        )
+        for r_txt in risk.get("reasons", []):
+            risk_block += f"• ❌ _{escape_md(r_txt)}_\n"
+        for w_txt in risk.get("warnings", []):
+            risk_block += f"• ⚠️ _{escape_md(w_txt)}_\n"
+
+    # Time Machine Block
+    tm_block = ""
+    if tm.get("available"):
+        tm_block = (
+            f"\n⏱️ *IDX Swing Time Machine ({tm['replays']:,}x Simulasi {tm['horizon_days']}H, seed {tm['seed']}):*\n"
+            f"• Target Duluan: *{tm['p_target']*100:.1f}%* | Stop Duluan: *{tm['p_stop']*100:.1f}%* | Terbuka: {tm['p_neither']*100:.1f}%\n"
+            f"• Probabilitas Hijau: {tm['p_green']*100:.1f}% | Rata-rata R: *{tm['avg_r']:+.3f}R* (Target {tm['r_target']}R)\n"
+            f"• Proyeksi Tutup {tm['horizon_days']}H (90% rentang): {fmt_rp(tm['p5_close'])} – {fmt_rp(tm['p95_close'])} (Median: {fmt_rp(tm['median_close'])})\n"
+            f"• *Verdict:* _{escape_md(tm['verdict'])}_\n"
+        )
+        for note in tm.get("notes", []):
+            tm_block += f"  _{escape_md(note)}_\n"
+    elif tm.get("reason"):
+        tm_block = f"\n⏱️ *Time Machine:* _{escape_md(tm['reason'])}_\n"
+
+    if hist.get("available") and hist.get("setups"):
+        b20 = hist["setups"].get("breakout_20d", {})
+        rma = hist["setups"].get("reclaim_ma20", {})
+        tm_block += (
+            f"• *Backtest Historis ({hist.get('sessions_checked', 0)} sesi):* "
+            f"Breakout 20D {b20.get('triggered', 0)}x ({b20.get('target', 0)}T/{b20.get('stop', 0)}S, Avg {b20.get('avg_r', 0):+.2f}R) | "
+            f"Reclaim MA20 {rma.get('triggered', 0)}x ({rma.get('target', 0)}T/{rma.get('stop', 0)}S, Avg {rma.get('avg_r', 0):+.2f}R)\n"
+        )
+
+    freshness = state.get("quote_freshness") or f"Per {state.get('as_of', '-')}"
+    entry_ref_num = int(plan.get("entry_mid") or t.get("price") or 0)
+    lots_hint = risk.get("lots", 10) or 10
+    sl_num = int(plan.get("stop_loss") or 0)
+    tp_num = int(plan.get("target_price") or 0)
+
+    if entry_ref_num > 0 and risk.get("verdict") == "PASS" and lots_hint > 0:
+        footer_tip = f"💡 _Simulasi Paper Trade:_ `/paperbuy {ticker} {entry_ref_num} {lots_hint} {sl_num} {tp_num}`"
+    elif entry_ref_num > 0:
+        footer_tip = "⏳ _Risk Gate: BLOCK — Tunggu pullback ke area beli ideal atau perbaiki rasio Risk/Reward minimal 1.5x sebelum entri._"
+    else:
+        footer_tip = "⚠️ _Data harga pasar belum tersedia untuk simulasi eksekusi._"
+
     msg = f"""\
 🔬 *DEEP-DIVE STOCK INTELLIGENCE: {ticker}*
 *{escape_md(state.get('company_name', ticker))}* | Sektor: {escape_md(state.get('sector', 'N/A'))}
+_{escape_md(freshness)}_
 ━━━━━━━━━━━━━━━━━━━━━
 📊 *Snapshot Harga:* {fmt_rp(t.get('price'))} ({fmt_pct(t.get('change_1d'))} 1H | {fmt_pct(t.get('change_5d'))} 5H)
 • *Teknikal:* RSI(14) {rsi_str} | SMA20 {fmt_rp(t.get('sma_20'))} | SMA50 {fmt_rp(t.get('sma_50'))} | SMA200 {fmt_rp(t.get('sma_200'))} | ATR(14) {fmt_rp(t.get('atr_14'))}
-• *Valuasi:* P/E {f.get('pe', 'N/A')}x | PBV {f.get('pbv', 'N/A')}x | ROE {roe_str} | DER {der_str} | Div Yield {div_str}
-• *Arus & Likuiditas:* {v.get('flow_diagnosis', 'N/A')} (Rasio {v.get('vol_ratio_20d', 'N/A')}x vs 20H) | 52W: {fmt_rp(t.get('low_52w'))} - {fmt_rp(t.get('high_52w'))}
+• *Valuasi:* P/E {pe_str} | PBV {pbv_str} | ROE {roe_str} | DER {der_str} | Div Yield {div_str}
+• *Arus & Likuiditas:* {v.get('flow_diagnosis', 'N/A')} (Rasio {vol_ratio_str} vs 20H) | 52W: {fmt_rp(t.get('low_52w'))} - {fmt_rp(t.get('high_52w'))}
 
 📰 *Katalis Berita Terkini:*
 {news_text}
@@ -609,21 +877,23 @@ def report_assembler_node(state: AgentState) -> dict[str, Any]:
 {state.get('bear_thesis', '')}
 
 ━━━━━━━━━━━━━━━━━━━━━
-🎯 *Rencana Perdagangan (Trader Plan):*
+🎯 *Rencana Perdagangan (Trader Plan - Fraksi BEI):*
 • *Rekomendasi:* *{plan.get('action', 'Hold')}*
 • *Area Beli (Entry):* {plan.get('entry_range', 'N/A')}
 • *Target Jual (TP):* {fmt_rp(plan.get('target_price'))}
 • *Batas Proteksi (SL):* {fmt_rp(plan.get('stop_loss'))}
-• *Risk/Reward:* 1 : {plan.get('risk_reward_ratio', 2.0)}
+• *Risk/Reward Rencana:* 1 : {plan.get('risk_reward_ratio', 2.0)}
 • *Katalis Utama:* {escape_md(plan.get('key_catalyst', ''))}
 • *Risiko Utama:* {escape_md(plan.get('primary_risk', ''))}
-
+{risk_block}{tm_block}
 ⚖️ *Keputusan Akhir Portfolio Manager:*
 ⭐ *RATING:* *{dec.get('rating', 'HOLD')}*
 • *Horizon:* {dec.get('time_horizon', '1-4 minggu')}
-• *Alokasi:* {dec.get('allocation_advice', 'Maksimal 5%')}
+• *Alokasi:* {escape_md(dec.get('allocation_advice', 'Maksimal 5%'))}
 • *Kesimpulan Strategis:* {escape_md(dec.get('strategic_summary', ''))}
 ━━━━━━━━━━━━━━━━━━━━━
+{footer_tip}
+_Catatan: Stop Loss adalah rencana, bukan jaminan harga eksekusi saat gap/ARB._
 """
     return {"report_text": msg.strip()}
 
@@ -640,76 +910,23 @@ def build_deep_agent_graph() -> Any:
     workflow.add_node("volume_flow_analyst", volume_flow_analyst)
     workflow.add_node("researcher_debate", researcher_debate_node)
     workflow.add_node("trader_proposal", trader_proposal_node)
+    workflow.add_node("time_machine", time_machine_node)
     workflow.add_node("portfolio_manager", portfolio_manager_node)
     workflow.add_node("report_assembler", report_assembler_node)
 
-    # Graph routing: 4 analysts -> debate -> trader proposal -> portfolio manager -> report
+    # Graph routing: 4 analysts -> debate -> trader proposal -> time machine -> portfolio manager -> report
     workflow.add_edge(START, "technical_analyst")
     workflow.add_edge("technical_analyst", "fundamentals_analyst")
     workflow.add_edge("fundamentals_analyst", "news_analyst")
     workflow.add_edge("news_analyst", "volume_flow_analyst")
     workflow.add_edge("volume_flow_analyst", "researcher_debate")
     workflow.add_edge("researcher_debate", "trader_proposal")
-    workflow.add_edge("trader_proposal", "portfolio_manager")
+    workflow.add_edge("trader_proposal", "time_machine")
+    workflow.add_edge("time_machine", "portfolio_manager")
     workflow.add_edge("portfolio_manager", "report_assembler")
     workflow.add_edge("report_assembler", END)
 
     return workflow.compile()
-
-
-# --------------------------------------------------------------------------- #
-# Telegram Delivery
-# --------------------------------------------------------------------------- #
-def split_message(text: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
-    if len(text) <= limit:
-        return [text]
-    chunks, current = [], ""
-    for line in text.splitlines(keepends=True):
-        if len(current) + len(line) > limit and current:
-            chunks.append(current.rstrip())
-            current = ""
-        while len(line) > limit:
-            chunks.append(line[:limit])
-            line = line[limit:]
-        current += line
-    if current.strip():
-        chunks.append(current.rstrip())
-    return chunks
-
-
-def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True,
-    }
-    for attempt in range(1, attempts + 1):
-        try:
-            resp = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
-            if resp.ok:
-                return
-            if resp.status_code == 429:
-                wait = int(resp.json().get("parameters", {}).get("retry_after", 5))
-                time.sleep(wait)
-                continue
-            if resp.status_code == 400:
-                # Fallback to plain text if Telegram rejects markdown
-                payload["parse_mode"] = ""
-                resp_plain = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
-                if resp_plain.ok:
-                    return
-        except requests.RequestException:
-            time.sleep(2 ** attempt)
-            continue
-    raise RuntimeError("Telegram delivery failed after retries")
-
-
-def send_telegram(text: str, token: str, chat_id: str) -> None:
-    for chunk in split_message(text):
-        _send_chunk(chunk, token, chat_id)
-    log.info("Deep agent report delivered to Telegram.")
 
 
 # --------------------------------------------------------------------------- #
@@ -718,11 +935,16 @@ def send_telegram(text: str, token: str, chat_id: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="LangGraph Multi-Agent Deep Stock Analyzer for IDX")
     parser.add_argument("ticker", nargs="?", default="", help="Stock ticker to analyze (e.g. BBRI, ANTM, MDKA)")
+    parser.add_argument("budget_pos", nargs="?", default="", help="Optional capital budget (e.g. 50jt)")
+    parser.add_argument("--budget", default="", help="Capital budget override in IDR (e.g. 50jt, 100000000)")
     parser.add_argument("--dry-run", action="store_true", help="Print report without sending to Telegram")
     args = parser.parse_args()
 
-    raw_ticker = args.ticker or os.getenv("TARGET_TICKER", "").strip() or "BBRI"
-    ticker, symbol = normalize_ticker(raw_ticker)
+    raw_ticker_env = args.ticker or os.getenv("TARGET_TICKER", "").strip() or "BBRI"
+    ticker_part, inline_budget = split_ticker_and_budget(
+        raw_ticker_env, args.budget or args.budget_pos or os.getenv("PORTFOLIO_BUDGET_IDR", "").strip()
+    )
+    ticker, symbol = normalize_ticker(ticker_part)
 
     dry_run = args.dry_run or os.getenv("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
     bot_token = os.getenv("BOT_TOKEN", "").strip()
@@ -738,6 +960,7 @@ def main() -> int:
     initial_state: AgentState = {
         "ticker": ticker,
         "symbol": symbol,
+        "budget_input": inline_budget,
         "watchlist_entry": watchlist_entry,
     }
 

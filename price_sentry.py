@@ -62,6 +62,7 @@ HISTORY_PERIOD = "60d"
 RSI_LENGTH = 14
 SMA_LENGTH = 20
 DEFAULT_RSI_OVERSOLD = 30.0
+DEFAULT_MOVE_ALERT_PCT = 3.5
 HTTP_TIMEOUT = 20
 SESSION_GRACE_MINUTES = int(os.getenv("SESSION_GRACE_MINUTES", "10") or 10)
 
@@ -144,10 +145,13 @@ def load_watchlist(path: Path = WATCHLIST_PATH) -> tuple[list[dict[str, Any]], f
         return [], DEFAULT_RSI_OVERSOLD
 
     rsi_threshold = DEFAULT_RSI_OVERSOLD
+    move_threshold = DEFAULT_MOVE_ALERT_PCT
     raw_stocks = data
     if isinstance(data, dict):
         raw_stocks = data.get("stocks", [])
-        rsi_threshold = to_float(data.get("_meta", {}).get("rsi_oversold")) or DEFAULT_RSI_OVERSOLD
+        meta = data.get("_meta", {})
+        rsi_threshold = to_float(meta.get("rsi_oversold")) or DEFAULT_RSI_OVERSOLD
+        move_threshold = to_float(meta.get("move_alert_pct")) or DEFAULT_MOVE_ALERT_PCT
 
     stocks: list[dict[str, Any]] = []
     for item in raw_stocks or []:
@@ -155,7 +159,9 @@ def load_watchlist(path: Path = WATCHLIST_PATH) -> tuple[list[dict[str, Any]], f
             log.warning("Skipping malformed watchlist entry: %r", item)
             continue
         ticker = str(item["ticker"]).strip().upper().removesuffix(".JK")
-        stocks.append({**item, "ticker": ticker, "symbol": to_yahoo_symbol(ticker)})
+        stock_entry = {**item, "ticker": ticker, "symbol": to_yahoo_symbol(ticker)}
+        stock_entry.setdefault("move_alert_pct", move_threshold)
+        stocks.append(stock_entry)
     return stocks, rsi_threshold
 
 
@@ -213,6 +219,9 @@ class Snapshot:
     rsi: float | None
     sma: float | None
     bar_date: date
+    prev_close: float | None = None
+    change_pct: float | None = None
+    vol_ratio: float | None = None
 
 
 def _last_valid(series: Any) -> float | None:
@@ -239,11 +248,24 @@ def fetch_snapshot(symbol: str) -> Snapshot | None:
         return None
 
     df = df.dropna(subset=["Close"])
+    if "Volume" in df.columns and (df["Volume"] > 0).any():
+        df = df[df["Volume"] > 0]
     if df.empty:
         log.warning("Price history for %s contains no valid closes", symbol)
         return None
 
     close = df["Close"].astype(float)
+    price = float(close.iloc[-1])
+    prev_close = float(close.iloc[-2]) if len(close) >= 2 else None
+    change_pct = ((price - prev_close) / prev_close * 100.0) if (prev_close and prev_close > 0) else None
+
+    vol_ratio = None
+    if "Volume" in df.columns and len(df) >= 20:
+        vols = df["Volume"].astype(float)
+        vol_ma20 = float(vols.iloc[-20:].mean())
+        if vol_ma20 > 0:
+            vol_ratio = float(vols.iloc[-1]) / vol_ma20
+
     rsi = sma = None
     try:
         rsi = _last_valid(ta.rsi(close, length=RSI_LENGTH))
@@ -256,7 +278,15 @@ def fetch_snapshot(symbol: str) -> Snapshot | None:
     last_ts = df.index[-1]
     if getattr(last_ts, "tzinfo", None) is not None:
         last_ts = last_ts.tz_convert("Asia/Jakarta")
-    return Snapshot(price=float(close.iloc[-1]), rsi=rsi, sma=sma, bar_date=last_ts.date())
+    return Snapshot(
+        price=price,
+        rsi=rsi,
+        sma=sma,
+        bar_date=last_ts.date(),
+        prev_close=prev_close,
+        change_pct=change_pct,
+        vol_ratio=vol_ratio,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -264,10 +294,15 @@ def fetch_snapshot(symbol: str) -> Snapshot | None:
 # --------------------------------------------------------------------------- #
 def _context_line(snap: Snapshot) -> str:
     rsi = f"{snap.rsi:.1f}" if snap.rsi is not None else "N/A"
-    return f"RSI(14): {rsi} | SMA(20): {fmt_rp(snap.sma)}"
+    parts = [f"RSI(14): {rsi}", f"SMA(20): {fmt_rp(snap.sma)}"]
+    if snap.vol_ratio is not None:
+        tag = " 🔥" if snap.vol_ratio >= 1.5 else (" ⚠️ tipis" if snap.vol_ratio < 0.6 else "")
+        parts.append(f"Vol: {snap.vol_ratio:.1f}x 20D{tag}")
+    return " | ".join(parts)
 
 
-def evaluate(stock: dict[str, Any], snap: Snapshot, rsi_threshold: float) -> list[tuple[str, str]]:
+def evaluate(stock: dict[str, Any], snap: Snapshot, rsi_threshold: float,
+             move_threshold: float = DEFAULT_MOVE_ALERT_PCT) -> list[tuple[str, str]]:
     """Return a list of (alert_type, message) tuples."""
     ticker = stock["ticker"]
     alerts: list[tuple[str, str]] = []
@@ -275,6 +310,7 @@ def evaluate(stock: dict[str, Any], snap: Snapshot, rsi_threshold: float) -> lis
     buy_below = to_float(stock.get("buy_below"))
     sell_above = to_float(stock.get("sell_above"))
     stop_loss = to_float(stock.get("stop_loss"))
+    eff_move = to_float(stock.get("move_alert_pct")) or move_threshold
 
     if stop_loss is not None and snap.price < stop_loss:
         alerts.append(("price_stop_loss", "\n".join([
@@ -310,6 +346,15 @@ def evaluate(stock: dict[str, Any], snap: Snapshot, rsi_threshold: float) -> lis
             side = "below" if gap < 0 else "above"
             lines.append(f"SMA(20): {fmt_rp(snap.sma)} (price {abs(gap):.1f}% {side}).")
         alerts.append(("rsi_oversold", "\n".join(lines)))
+
+    if snap.change_pct is not None and abs(snap.change_pct) >= eff_move:
+        direction = "SURGE" if snap.change_pct > 0 else "DROP"
+        prev_str = fmt_rp(snap.prev_close) if snap.prev_close else "prev close"
+        alerts.append(("pct_move", "\n".join([
+            f"⚡ *VOLATILITY {direction}: {ticker} ({snap.change_pct:+.2f}%)*",
+            f"Price moved to *{fmt_rp(snap.price)}* (vs {prev_str})",
+            _context_line(snap),
+        ])))
 
     return alerts
 

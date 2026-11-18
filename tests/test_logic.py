@@ -16,6 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import morning_brief as mb  # noqa: E402
 import price_sentry as ps  # noqa: E402
 import deep_agent as da  # noqa: E402
+import idx_quant as iq  # noqa: E402
+import idx_scanner as isc  # noqa: E402
+import paper_ledger as pl  # noqa: E402
+import pandas as pd  # noqa: E402
 
 
 class AlertRulesTest(unittest.TestCase):
@@ -250,8 +254,12 @@ class DeepAgentTest(unittest.TestCase):
         nodes = graph.nodes
         for expected in ("technical_analyst", "fundamentals_analyst", "news_analyst",
                          "volume_flow_analyst", "researcher_debate", "trader_proposal",
-                         "portfolio_manager", "report_assembler"):
+                         "time_machine", "portfolio_manager", "report_assembler"):
             self.assertIn(expected, nodes)
+
+    def test_split_ticker_and_budget(self) -> None:
+        self.assertEqual(da.split_ticker_and_budget("BBRI 50jt"), ("BBRI", "50jt"))
+        self.assertEqual(da.split_ticker_and_budget("ANTM", "100m"), ("ANTM", "100m"))
 
     def test_report_assembler_node(self) -> None:
         sample_state: da.AgentState = {
@@ -259,6 +267,7 @@ class DeepAgentTest(unittest.TestCase):
             "symbol": "BBRI.JK",
             "company_name": "Bank Rakyat Indonesia",
             "sector": "Keuangan (Financials)",
+            "quote_freshness": "Bar harian 2026-10-12 (delayed)",
             "technical": {
                 "price": 3100.0,
                 "change_1d": 1.5,
@@ -284,18 +293,50 @@ class DeepAgentTest(unittest.TestCase):
                 "flow_diagnosis": "🟢 Akumulasi Kuat",
             },
             "news": [
-                {"title": "BBRI Catatkan Kinerja Positif Kuartal Ini", "link": "https://example.com"}
+                {"title": "BBRI Catatkan Kinerja Positif Kuartal Ini", "tags": ["LABA"]}
             ],
             "bull_thesis": "Argumen bull yang solid.",
             "bear_thesis": "Argumen bear yang waspada.",
             "trader_plan": {
                 "action": "Akumulasi Beli",
-                "entry_range": "Rp 3.050 - Rp 3.100",
+                "entry_range": "Rp 3,050 - Rp 3,100",
+                "entry_mid": 3080.0,
                 "target_price": 3300.0,
                 "stop_loss": 2950.0,
-                "risk_reward_ratio": 1.33,
+                "risk_reward_ratio": 1.69,
                 "key_catalyst": "Katalis laba solid",
                 "primary_risk": "Risiko perlambatan kredit",
+            },
+            "risk_check": {
+                "verdict": "PASS",
+                "is_custom_budget": True,
+                "live_rr": 1.54,
+                "lots": 30,
+                "shares": 3000,
+                "order_value_idr": 9_300_000,
+                "max_loss_idr": 480_000,
+                "max_risk_pct": 1.0,
+                "max_risk_idr": 500_000,
+                "limiting_factor": "batas risiko maks",
+                "reasons": [],
+                "warnings": [],
+            },
+            "time_machine": {
+                "available": True,
+                "replays": 10000,
+                "horizon_days": 15,
+                "seed": 19,
+                "p_target": 0.45,
+                "p_stop": 0.30,
+                "p_neither": 0.25,
+                "p_green": 0.58,
+                "avg_r": 0.35,
+                "r_target": 1.69,
+                "p5_close": 2920.0,
+                "median_close": 3180.0,
+                "p95_close": 3420.0,
+                "verdict": "Cenderung ke Target",
+                "notes": [],
             },
             "portfolio_decision": {
                 "rating": "OVERWEIGHT",
@@ -310,9 +351,12 @@ class DeepAgentTest(unittest.TestCase):
         self.assertIn("DEEP-DIVE STOCK INTELLIGENCE: BBRI", report)
         self.assertIn("Snapshot Harga:", report)
         self.assertIn("Katalis Berita Terkini:", report)
+        self.assertIn("[LABA]", report)
         self.assertIn("Bull Researcher Thesis", report)
         self.assertIn("Bear Researcher Thesis", report)
-        self.assertIn("Rencana Perdagangan (Trader Plan):", report)
+        self.assertIn("Rencana Perdagangan (Trader Plan", report)
+        self.assertIn("Risk Gatekeeper & Lot Sizing", report)
+        self.assertIn("IDX Swing Time Machine", report)
         self.assertIn("Keputusan Akhir Portfolio Manager:", report)
 
     def test_split_message(self) -> None:
@@ -320,6 +364,200 @@ class DeepAgentTest(unittest.TestCase):
         chunks = da.split_message(long_text, limit=1000)
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(c) <= 1000 for c in chunks))
+
+
+class IdxQuantTest(unittest.TestCase):
+    def test_idx_tick_sizes_and_rounding(self) -> None:
+        self.assertEqual(iq.idx_tick_size(150), 1)
+        self.assertEqual(iq.idx_tick_size(350), 2)
+        self.assertEqual(iq.idx_tick_size(1200), 5)
+        self.assertEqual(iq.idx_tick_size(3100), 10)
+        self.assertEqual(iq.idx_tick_size(7500), 25)
+
+        # Conservative floor on stops
+        self.assertEqual(iq.snap_to_idx_tick(2914, "floor"), 2910)
+        self.assertEqual(iq.snap_to_idx_tick(353, "floor"), 352)
+        self.assertEqual(iq.snap_to_idx_tick(7520, "floor"), 7500)
+
+    def test_parse_budget_str(self) -> None:
+        self.assertEqual(iq.parse_budget_str("50jt"), 50_000_000.0)
+        self.assertEqual(iq.parse_budget_str("100m"), 100_000_000.0)
+        self.assertEqual(iq.parse_budget_str("1,5miliar"), 1_500_000_000.0)
+        self.assertEqual(iq.parse_budget_str("Rp 25.000.000"), 25_000_000.0)
+        self.assertEqual(iq.parse_budget_str("2.910"), 2910.0)
+        self.assertEqual(iq.parse_budget_str("3250.0"), 3250.0)
+        self.assertIsNone(iq.parse_budget_str(""))
+        self.assertIsNone(iq.parse_budget_str("-500"))
+
+    def test_validate_and_normalize_plan_fixes_broken_levels(self) -> None:
+        # Stop > entry and target < entry -> fixed to valid ticks & strict stop < entry < target
+        norm = iq.validate_and_normalize_plan(
+            entry_low=2913, entry_high=2918,
+            target_price=2800, stop_loss=3000,
+            current_price=2920, atr=80,
+        )
+        self.assertLess(norm["stop_loss"], norm["entry_low"])
+        self.assertGreater(norm["target_price"], norm["entry_high"])
+        self.assertEqual(norm["stop_loss"] % 10, 0)
+        self.assertEqual(norm["target_price"] % 10, 0)
+        expected_rr = round((norm["target_price"] - norm["entry_mid"]) / (norm["entry_mid"] - norm["stop_loss"]), 2)
+        self.assertAlmostEqual(norm["risk_reward_ratio"], expected_rr)
+
+    def test_size_idx_position_pass_and_block(self) -> None:
+        cfg = iq.RiskConfig(budget_idr=100_000_000.0, max_risk_pct=1.0, max_position_pct=25.0, min_reward_risk=1.5)
+        ok = iq.size_idx_position(entry_price=3000, stop_loss=2850, target_price=3400, current_price=3000, config=cfg)
+        self.assertEqual(ok["verdict"], "PASS")
+        self.assertGreater(ok["lots"], 0)
+        self.assertLessEqual(ok["max_loss_idr"], 1_000_000.0)
+        self.assertEqual(ok["order_value_idr"], ok["lots"] * 100 * 3000)
+
+        # Ran past target -> BLOCK
+        past = iq.size_idx_position(entry_price=3000, stop_loss=2850, target_price=3400, current_price=3450, config=cfg)
+        self.assertEqual(past["verdict"], "BLOCK")
+
+        # Low R:R -> BLOCK
+        bad_rr = iq.size_idx_position(entry_price=3000, stop_loss=2800, target_price=3150, current_price=3000, config=cfg)
+        self.assertEqual(bad_rr["verdict"], "BLOCK")
+        self.assertTrue(any("Risk/Reward" in r for r in bad_rr["reasons"]))
+
+    def test_time_machine_seed_reproducibility_and_stop_first(self) -> None:
+        # 60 clean alternating bars around 1000
+        rows = []
+        price = 1000.0
+        for i in range(65):
+            prev = price
+            price = prev * (1.012 if i % 2 == 0 else 0.992)
+            rows.append({
+                "Open": prev,
+                "High": max(prev, price) * 1.005,
+                "Low": min(prev, price) * 0.995,
+                "Close": price,
+                "Volume": 1_000_000,
+            })
+        df = pd.DataFrame(rows)
+        r1 = iq.run_swing_time_machine(df, entry=1000, stop=940, target=1120, horizon_days=15, replays=500, seed=19)
+        r2 = iq.run_swing_time_machine(df, entry=1000, stop=940, target=1120, horizon_days=15, replays=500, seed=19)
+        self.assertTrue(r1["available"])
+        self.assertEqual(r1, r2)
+        self.assertAlmostEqual(r1["p_target"] + r1["p_stop"] + r1["p_neither"], 1.0, places=3)
+
+        # Extreme wide high/low hitting BOTH target and stop in single bar -> conservative stop-first rule guarantees stop wins
+        wide_rows = [{"Open": 1000.0, "High": 1250.0, "Low": 800.0, "Close": 1000.0, "Volume": 1_000_000} for _ in range(55)]
+        df_wide = pd.DataFrame(wide_rows)
+        r_wide = iq.run_swing_time_machine(df_wide, entry=1000, stop=900, target=1100, horizon_days=5, replays=200, seed=19)
+        self.assertTrue(r_wide["available"])
+        self.assertEqual(r_wide["p_stop"], 1.0)
+        self.assertEqual(r_wide["p_target"], 0.0)
+
+    def test_replay_historical_setup_and_news_tags(self) -> None:
+        # Flat consolidation at 1000 then sharp breakout that hits target
+        closes = [1000.0] * 35 + [1080.0, 1110.0, 1150.0, 1190.0] + [1200.0] * 25
+        df = pd.DataFrame({
+            "Open": closes,
+            "High": [c * 1.01 for c in closes],
+            "Low": [c * 0.99 for c in closes],
+            "Close": closes,
+            "Volume": [1_000_000] * len(closes),
+        })
+        hist = iq.replay_historical_setup(df, target_r=1.5, horizon_days=10)
+        self.assertTrue(hist["available"])
+        self.assertGreaterEqual(hist["setups"]["breakout_20d"]["triggered"], 1)
+
+        self.assertIn("DIVIDEN", iq.tag_news_headline("BBRI Siap Bagi Dividen Interim Tahun Buku"))
+        self.assertIn("UMA/SUSPENSI", iq.tag_news_headline("BEI Pantau Ketat Saham X Masuk Radar UMA dan Suspensi"))
+
+
+class IdxScannerTest(unittest.TestCase):
+    def test_scan_frames_detects_setups_and_sorts_by_turnover(self) -> None:
+        dates = pd.date_range("2026-08-01", periods=35, freq="B")
+
+        # 1. Breakout 20D (High turnover)
+        c_brk = [2000.0] * 34 + [2150.0]
+        df_brk = pd.DataFrame({"Close": c_brk, "Volume": [20_000_000] * 35}, index=dates)
+
+        # 2. Bull Flag: 10D run > 10% before last 5, then last 5 inside tight range (<5%)
+        c_flag = [1000.0] * 19 + [1000 + i * 20 for i in range(11)] + [1205.0, 1210.0, 1200.0, 1212.0, 1208.0]
+        df_flag = pd.DataFrame({"Close": c_flag, "Volume": [10_000_000] * 35}, index=dates)
+
+        # 3. Reclaim MA20: dips under MA20 at -2 then closes above MA20 at -1
+        c_ma = [1000.0] * 33 + [960.0, 1020.0]
+        df_ma = pd.DataFrame({"Close": c_ma, "Volume": [8_000_000] * 35}, index=dates)
+
+        # 4. Illiquid gocap stock: should be filtered out despite breakout
+        c_gocap = [50.0] * 34 + [60.0]
+        df_gocap = pd.DataFrame({"Close": c_gocap, "Volume": [10_000] * 35}, index=dates)
+
+        out = isc.scan_frames({
+            "BBRI": df_brk,
+            "ANTM": df_flag,
+            "TLKM": df_ma,
+            "GOCAP": df_gocap,
+        }, min_price=100.0, min_turnover_idr=5_000_000_000.0)
+
+        self.assertEqual(out["requested"], 4)
+        self.assertEqual(out["usable"], 4)
+        self.assertEqual(out["illiquid"], 1)
+        hit_tickers = [h["ticker"] for h in out["hits"]]
+        self.assertIn("BBRI", hit_tickers)
+        self.assertIn("ANTM", hit_tickers)
+        self.assertIn("TLKM", hit_tickers)
+        self.assertNotIn("GOCAP", hit_tickers)
+        # BBRI has highest turnover (2150 * 20M = 43B), so must come first
+        self.assertEqual(out["hits"][0]["ticker"], "BBRI")
+        self.assertIn("breakout_20d", out["hits"][0]["setups"])
+
+
+class PaperLedgerTest(unittest.TestCase):
+    def test_buy_status_sell_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper_trades.json"
+            ledger = pl.new_empty_ledger(50_000_000.0)
+
+            res_buy = pl.buy_paper(ledger, "bbri", 2900, 10, stop_loss=2750, target_price=3300)
+            self.assertEqual(res_buy["ticker"], "BBRI")
+            self.assertEqual(res_buy["lots"], 10)
+            self.assertGreater(res_buy["fee"], 0)
+            pl.save_ledger(ledger, local_path=path, gist_id="", gist_token="")
+
+            reloaded = pl.load_ledger(local_path=path, gist_id="", gist_token="")
+            # Mark-to-market detects intraday breach of Stop Loss
+            summary = pl.evaluate_ledger_status(
+                reloaded,
+                quote_fn=lambda sym: {"close": 2800.0, "high": 2850.0, "low": 2740.0, "date": "2026-11-18"},
+            )
+            self.assertEqual(len(summary["open_positions"]), 1)
+            self.assertIn("TERSENTUH STOP LOSS", summary["open_positions"][0]["status_note"])
+
+            # Insufficient cash raises LedgerError
+            with self.assertRaises(pl.LedgerError):
+                pl.buy_paper(reloaded, "BBCA", 9000, 100)
+
+            # Profitable sell updates closed trades and R-multiple
+            res_sell = pl.sell_paper(reloaded, "BBRI", 3200)
+            self.assertGreater(res_sell["trade"]["net_pnl_idr"], 0)
+            self.assertEqual(res_sell["trade"]["r_multiple"], 2.0)
+
+            summary_after = pl.evaluate_ledger_status(reloaded, quote_fn=lambda sym: None)
+            self.assertEqual(summary_after["closed_count"], 1)
+            self.assertEqual(summary_after["win_rate_pct"], 100.0)
+            self.assertEqual(summary_after["avg_r"], 2.0)
+
+
+class PriceSentryUpgradeTest(unittest.TestCase):
+    def test_pct_move_and_volume_badge(self) -> None:
+        snap = ps.Snapshot(
+            price=3150.0,
+            rsi=62.0,
+            sma=3000.0,
+            bar_date=date(2026, 11, 18),
+            prev_close=3000.0,
+            change_pct=5.0,
+            vol_ratio=2.1,
+        )
+        alerts = dict(ps.evaluate({"ticker": "BBRI", "buy_below": 2850, "sell_above": 3450}, snap, 30.0))
+        self.assertIn("pct_move", alerts)
+        self.assertIn("VOLATILITY SURGE: BBRI (+5.00%)", alerts["pct_move"])
+        self.assertIn("Vol: 2.1x 20D", alerts["pct_move"])
 
 
 if __name__ == "__main__":
