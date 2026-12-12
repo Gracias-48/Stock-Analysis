@@ -5,6 +5,7 @@ Run from the project root:
 """
 from __future__ import annotations
 
+import ast
 import json
 import sys
 import tempfile
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 import export_state as es  # noqa: E402
+import dashboard.logic as dl  # noqa: E402
 import morning_brief as mb  # noqa: E402
 import price_sentry as ps  # noqa: E402
 import deep_agent as da  # noqa: E402
@@ -693,6 +695,85 @@ class ExportStateTest(unittest.TestCase):
             idx = json.loads((data_dir / "index.json").read_text(encoding="utf-8"))
             self.assertEqual(idx["scanner_as_of"], "2026-11-18")
             self.assertEqual(idx["morning_brief_as_of"], "2026-11-18")
+
+
+class DashboardLogicTest(unittest.TestCase):
+    def test_password_gate_and_url_builder(self) -> None:
+        self.assertFalse(dl.verify_password("secret", ""))
+        self.assertFalse(dl.verify_password("secret", "   "))
+        self.assertFalse(dl.verify_password("wrong", "secret"))
+        self.assertTrue(dl.verify_password("secret", "secret"))
+
+        self.assertEqual(
+            dl.build_raw_data_url("https://raw.githubusercontent.com/u/r/data/data/", "/analyses/BBRI/latest.json"),
+            "https://raw.githubusercontent.com/u/r/data/data/analyses/BBRI/latest.json",
+        )
+        with self.assertRaises(ValueError):
+            dl.build_raw_data_url("https://example.com/data", "../secret.json")
+
+    def test_watchlist_distances_and_indicators_and_lot_calc(self) -> None:
+        wl = [
+            {"ticker": "BBRI", "sector": "Perbankan", "buy_below": 3000, "sell_above": 3500, "stop_loss": 2800},
+            {"ticker": "ANTM", "sector": "Tambang", "buy_below": 1500, "sell_above": 2000, "stop_loss": 1400},
+            {"ticker": "TLKM", "sector": "Telko", "buy_below": 2500, "sell_above": 3000, "stop_loss": 2300},
+        ]
+        quotes = {
+            "BBRI": {"close": 2950.0, "bar_date": "2026-11-18"},
+            "ANTM": {"close": 1350.0, "bar_date": "2026-11-18"},
+        }
+        rows = dl.compute_watchlist_distances(wl, quotes=quotes, index_tickers=[{"ticker": "TLKM", "price": 3100.0}])
+        by_t = {r["Ticker"]: r for r in rows}
+        self.assertEqual(by_t["BBRI"]["Zone"], "IN BUY ZONE")
+        self.assertEqual(by_t["ANTM"]["Zone"], "STOP BREACHED")
+        self.assertEqual(by_t["TLKM"]["Zone"], "ABOVE TARGET")
+
+        dates = pd.date_range("2026-01-01", periods=60, freq="B")
+        ohlcv = [
+            {
+                "Date": d.strftime("%Y-%m-%d"),
+                "Open": 1000.0 + i,
+                "High": 1010.0 + i,
+                "Low": 990.0 + i,
+                "Close": 1005.0 + i,
+                "Volume": 1_000_000,
+            }
+            for i, d in enumerate(dates)
+        ]
+        df_ind = dl.prepare_ohlcv_indicators(ohlcv)
+        self.assertEqual(len(df_ind), 60)
+        self.assertTrue(df_ind["SMA20"].notna().iloc[-1])
+        self.assertTrue(df_ind["SMA50"].notna().iloc[-1])
+        self.assertTrue(df_ind["EMA10"].notna().iloc[-1])
+        self.assertTrue(df_ind["RSI14"].notna().iloc[-1])
+        self.assertTrue(df_ind["MACD_line"].notna().iloc[-1])
+
+        calc = dl.compute_lot_calculator(
+            budget_idr=50_000_000.0,
+            max_risk_pct=1.0,
+            entry_price=3000.0,
+            stop_loss=2800.0,
+            target_price=3400.0,
+            current_price=3000.0,
+        )
+        self.assertEqual(calc["verdict"], "PASS")
+        self.assertGreaterEqual(calc["lots"], 1)
+
+    def test_private_paper_visibility_and_metrics_and_app_syntax(self) -> None:
+        self.assertFalse(dl.has_private_paper_source({"dashboard_password": "x"}))
+        self.assertFalse(dl.has_private_paper_source({"paper_gist_id": "abc"}))
+        self.assertTrue(dl.has_private_paper_source({"paper_gist_id": "abc", "paper_gist_token": "tok"}))
+        self.assertTrue(dl.has_private_paper_source({"paper_ledger_path": "paper_trades.json"}))
+
+        ledger = pl.new_empty_ledger(50_000_000.0)
+        pl.buy_paper(ledger, "BBRI", 2900, 10, stop_loss=2750, target_price=3300)
+        pl.sell_paper(ledger, "BBRI", 3200)
+        metrics = dl.compute_paper_metrics(ledger, quotes={})
+        self.assertEqual(metrics["closed_count"], 1)
+        self.assertEqual(metrics["r_multiples"], [2.0])
+        self.assertEqual(len(metrics["equity_curve"]), 2)
+
+        app_path = Path(__file__).resolve().parent.parent / "dashboard" / "app.py"
+        ast.parse(app_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
