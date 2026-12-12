@@ -1,77 +1,48 @@
-# System Instructions: Triple-Engine IDX Stock Intelligence System
+# System Instructions: IDX Stock Intelligence & Multi-Agent System
 
 ## 1. Project Overview
-Build a "Personal Autonomous Stock Intelligence & Multi-Agent Alert System" for the Indonesia Stock Exchange (IDX).
-The architecture operates on a **Triple-Engine** framework inspired by `TauricResearch/TradingAgents`:
+This repository implements an **IDX Stock Intelligence & Quantitative Multi-Agent System** for the Indonesia Stock Exchange (IDX / BEI), combining a Telegram alert/command interface (`scripts/cloudflare_worker.js` + GitHub Actions), structured JSON persistence on an orphan `data` branch (`export_state.py`), and a read-only Streamlit web dashboard (`dashboard/app.py`).
 
-1. **Engine 1 - Macro & Sector Catalyst Radar (`morning_brief.py`):**
-   Runs pre-market (08:25 WIB, Mon–Fri). Independent of `watchlist.json`, synthesizes broad macro trends (IHSG, USD/IDR, Gold, Crude Oil), IDX sector liquidity flows (5D vs 20D), top financial headlines, and sector recommendations with an action tip to analyze specific tickers via `/analyze <TICKER>`.
-2. **Engine 2 - Intraday Price & Risk Sentry (`price_sentry.py`):**
-   Runs every 15 minutes during IDX market hours. Monitors user-configured price levels (`buy_below`, `sell_above`, `stop_loss`) and technical extremes (RSI < 30) from `watchlist.json` with stateful daily de-duplication.
-3. **Engine 3 - On-Demand Multi-Agent Deep Analyzer (`deep_agent.py`):**
-   Triggered on-demand via Telegram chat command `/analyze <TICKER> [MODAL]` (via Cloudflare Worker) or GitHub Actions `workflow_dispatch`. Executes a LangGraph-orchestrated pipeline (`4 Domain Analysts` -> `Bull vs Bear Debate` -> `Trader Proposal + BEI Fraksi/Lot Gatekeeper` -> `10,000x Swing Time Machine + 2Y Historical Backtest` -> `Portfolio Manager 5-Tier Decision`) backed by `idx_quant.py`.
-4. **Quantitative Support Modules (`idx_quant.py`, `idx_scanner.py`, `paper_ledger.py`):**
-   - `idx_quant.py`: Enforces official IDX tick sizes (*Fraksi Harga*), whole-Lot (100 shares/lot) sizing with 0.15% buy / 0.25% sell fee modeling, conservative stop rounding (`floor`), PASS/BLOCK risk checks, 10,000x Monte Carlo swing replay, and BEI news keyword tagging.
-   - `idx_scanner.py`: Liquid IDX80/LQ45 setup scanner (`breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, `oversold_bounce`) ranked by turnover.
-   - `paper_ledger.py`: Private-safe human-in-the-loop paper trade ledger stored via Private GitHub Gist or gitignored local JSON.
-
----
-
-## 2. Dependencies & API Setup
-* **Python Version:** 3.12+
-* **Required Packages:** `yfinance`, `pandas`, `pandas-ta`, `feedparser`, `requests`, `google-genai`, `langgraph`, `pydantic`.
-* **API Keys (Passed via Environment Variables):**
-  * `BOT_TOKEN`: Telegram Bot Token.
-  * `CHAT_ID`: Telegram Chat ID.
-  * `GEMINI_API_KEY`: Google Gemini API key.
-  * `TARGET_TICKER`: Target stock ticker for `deep_agent.py` (e.g. `BBRI`).
+### Engines & Support Modules
+1. **Engine 1 — Macro, Liquidity & Catalyst Radar (`morning_brief.py`):**
+   - Synthesizes IHSG (`^JKSE`), USD/IDR (`IDR=X`), Gold (`GC=F`), Crude Oil (`CL=F`), 5D vs 20D sector liquidity flows, IDX news headlines (Kontan, CNBC Indonesia, Bisnis.com), and top `IDX80` scanner hits.
+   - Exports `data/morning_brief/latest.json` (and `data/scanner/latest.json` when scanner succeeds) to the orphan `data` branch.
+2. **Engine 2 — Intraday Price & Volatility Sentry (`price_sentry.py`):**
+   - Monitors `watchlist.json` thresholds (`buy_below`, `sell_above`, `stop_loss`, RSI < 30), >= +/-3.5% intraday `pct_move` alerts, and 20D volume surges with daily de-duplication via `daily_alerts.log` (Actions Cache).
+   - Enforces official IDX session hours (WIB / UTC+7) internally via `--check-market`.
+3. **Engine 3 — Deep Multi-Agent Analyzer (`deep_agent.py`):**
+   - LangGraph pipeline: 4 domain analysts (Technical, Fundamentals, News, Volume & Flow) -> Bull vs Bear debate -> Pydantic `TraderPlan` + `idx_quant.py` BEI tick/lot risk gatekeeper (`PASS`/`BLOCK`) -> 10,000x Swing Time Machine + 2Y setup backtest -> 5-Tier `PortfolioDecision` (`BUY` / `OVERWEIGHT` / `HOLD` / `UNDERWEIGHT` / `SELL`).
+   - Exports sanitized schema-v1.0 JSON to `data/analyses/<TICKER>/latest.json` via `export_state.py` (excluding personal capital and lot counts).
+4. **Broad Market Scanner (`idx_scanner.py`):**
+   - Rule-based scanner over IDX80 / LQ45 liquid stocks (`breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, `oversold_bounce`), ranked by daily turnover. Exports `hits` and lightweight `quotes` to `data/scanner/latest.json`.
+5. **Human-in-the-Loop Paper Ledger (`paper_ledger.py`):**
+   - Simulates trades with BEI 100-share lots and 0.15% buy / 0.25% sell fees via `/paper`, `/paperbuy`, `/papersell`, `/paperreset`.
+   - Stored in Private GitHub Gist (`PAPER_GIST_ID` + `PAPER_GIST_TOKEN`) or Actions Cache fallback (including a 7-day cache eviction warning in Telegram `/paper` status when Gist is not configured). **Never** committed to `main` or `data`.
+6. **Read-Only Web Dashboard (`dashboard/app.py`, `dashboard/logic.py`):**
+   - Isolated dependencies in `dashboard/requirements.txt` (do not pollute root `requirements.txt`).
+   - Password-gated via `st.secrets` (`dashboard_password`), reads cached JSON (`ttl=300`) from `data` branch raw GitHub URLs, never invokes Gemini or triggers runs.
+   - Pages: **Market Overview**, **Ticker Analysis** (3-pane Plotly chart, Time Machine, Bull/Bear, tagged news, browser-session Lot calculator slider), and conditional **Paper Ledger** (hidden unless private Gist/path is configured in `st.secrets`).
 
 ---
 
-## 3. Data Formatting Rules
-* **IDX Tickers:** All stock symbols must be appended with `.JK` for Yahoo Finance compatibility (e.g., `BBRI.JK`), while displayed cleanly without `.JK` in user-facing reports.
-* **Currency & Time:** Format IDR as Rupiah with thousand separators (e.g., `Rp 3,100`). Format USD where appropriate (`$2,650`). Use WIB (UTC+7) context for market hours.
-* **Telegram Markdown:** Use strict, clean legacy Markdown for Telegram payloads. Use standard emojis as visual tags (🌅, 🚨, 🎯, 🛑, 📉, 📊, 🐂, 🐻, ⚖️).
+## 2. Dependencies & Security Rules
+- **Python Version:** 3.12 (`ci.yml` runs `python -m unittest discover -s tests -v` on every push/PR).
+- **Root Packages (`requirements.txt`):** `yfinance`, `pandas`, `pandas-ta`, `feedparser`, `requests`, `google-genai`, `langgraph`, `pydantic`, `numpy`.
+- **Dashboard Packages (`dashboard/requirements.txt`):** `streamlit`, `plotly`, `pandas`, `requests`.
+- **Cloudflare Worker (`scripts/cloudflare_worker.js`):** Strictly fail-closed — refuses all requests unless both `SECRET_TOKEN` and `ALLOWED_CHAT_ID` are set. Uses a fine-grained GitHub PAT scoped only to this repo with `Actions: Read and write` permission.
+- **Public Repo Privacy:** Never commit secrets, `PORTFOLIO_BUDGET_IDR`, `paper_trades.json`, or `data/` to `main`. Never export personal budget or budget-derived lot counts to the `data` branch.
 
 ---
 
-## 4. `morning_brief.py` Specifications
-**Trigger Schedule:** 08:25 WIB (01:25 UTC), Monday–Friday.
-**Objective:** Deliver an AI-synthesized macro & sector catalyst radar.
-
-* **Data Aggregation:**
-  1. Top headlines from Kontan, CNBC Indonesia, and Bisnis.com RSS feeds.
-  2. Macro data: IHSG (`^JKSE`), USD/IDR (`IDR=X`), Gold (`GC=F`), Crude Oil (`CL=F`).
-  3. Aggregate Sector Liquidity Flows across key IDX sector leader proxies (5D vs 20D volume differential).
-* **AI Synthesis Output (3 Sections):**
-  1. `*Makro & Pasar Global:*` (IHSG, USD/IDR, Emas, Minyak, Likuiditas Sektoral)
-  2. `*Radar Berita & Katalis Utama Hari Ini:*` (3-5 poin berita terpanas)
-  3. `*Rotasi & Rekomendasi Sektor Unggulan:*` (Sektor unggulan, 2-3 saham leader, serta ajakan bertindak `/analyze <TICKER>`)
+## 3. Language, Formatting & Telegram Delivery
+- **User-Facing Output Language:** All Telegram reports and alerts stay in clean **Indonesian**; code, comments, commit messages, documentation, and dashboard UI stay in **English**.
+- **IDX Tickers:** Append `.JK` when calling Yahoo Finance (`BBRI.JK`); display clean ticker symbols (`BBRI`) in Telegram and dashboard outputs.
+- **Telegram Delivery (`idx_quant.py`):**
+  - Chunk messages under `4000` characters (`split_message`) with automatic Markdown-to-plain-text fallback on Telegram HTTP 400 parse errors.
+  - When `DASHBOARD_URL` is configured, attach an inline keyboard URL button `"Open full analysis"` **only to the final chunk**. When unset, payloads remain unchanged.
 
 ---
 
-## 5. `price_sentry.py` Specifications
-**Trigger Schedule:** Every 15 minutes during IDX sessions:
-* Morning Session: 09:00 - 12:00 WIB (Mon–Fri)
-* Afternoon Session: 13:30 - 15:49 WIB (Mon–Thu) / 14:00 - 15:49 WIB (Fri)
-**Objective:** Actionable intraday threshold alerts (`buy_below`, `sell_above`, `stop_loss`, RSI oversold).
-**State Management:** De-duplicates alerts using `daily_alerts.log` persisted via GitHub Actions cache.
-
----
-
-## 6. `deep_agent.py` Specifications (TradingAgents Multi-Agent)
-**Trigger:** On-demand via `/analyze <TICKER>` or GitHub Actions `workflow_dispatch`.
-**Architecture (LangGraph `StateGraph`):**
-1. **4 Parallel Analysts:**
-   - *Technical Analyst:* Price, 1D/5D change, SMA(20, 50, 200), EMA(10), RSI(14), MACD, ATR(14), 52-week High/Low distance.
-   - *Fundamentals Analyst:* P/E, PBV (with USD currency normalization for miners/energy), ROE, DER, Dividend Yield, Revenue & Net Income growth.
-   - *News Analyst:* Emitent-specific RSS news + macro IHSG context.
-   - *Volume & Flow Analyst:* Anomaly volume ratio (last day vs 5D and 20D MA), accumulation/distribution indication.
-2. **Researcher Debate:**
-   - *Bull Researcher:* Strongest evidence-based thesis (catalysts, valuation, momentum).
-   - *Bear Researcher:* Strongest counter-thesis (downside risk, valuation trap, debt, resistance).
-3. **Research Manager & Trader Proposal:**
-   - Mediates debate and creates concrete plan: Entry Buy range, Take Profit (TP), Stop Loss (SL) based on support/resistance and ATR volatility. Reads `watchlist.json` if available.
-4. **Risk Management & Portfolio Manager Final Decision:**
-   - 5-Tier Rating Scale: `Buy`, `Overweight`, `Hold`, `Underweight`, `Sell`.
-5. **Telegram Delivery:** Formats and sends executive report (< 4000 chars per message chunk).
+## 4. Workflow Trigger Policy
+- Automated `schedule:` triggers on `morning_brief.yml` and `price_sentry.yml` were deliberately removed in commits `42167c8` and `5f48fa8`; both currently trigger on `workflow_dispatch` (while preserving internal `--check-market` WIB session guards in `price_sentry.py`).
+- `deep_agent.yml`, `scanner.yml`, and `morning_brief.yml` grant `permissions: contents: write` **at the job level only** to publish exported `data/` JSON snapshots via `scripts/publish_data_branch.sh` onto the orphan `data` branch.

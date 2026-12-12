@@ -1,147 +1,207 @@
 # IDX Stock Intelligence & Quantitative Multi-Agent System
 
-Sistem intelijen, pemindai pasar, dan penasihat risiko saham Bursa Efek Indonesia (BEI / IDX) berbasis AI dengan arsitektur **Triple-Engine Multi-Agent + Quantitative Guardrails**. Proyek ini memadukan arsitektur multi-agen **TauricResearch/TradingAgents** dengan disiplin kuantitatif dan validasi risiko dari **Jakeschincariol/day-trader-skill** yang diadaptasi penuh ke aturan BEI (Fraksi Harga, Lot 100 lembar, *fee* transaksi, dan sesi jam bursa WIB).
+An AI-powered market intelligence, automated setup scanner, and quantitative risk-management system for the **Indonesia Stock Exchange (IDX / BEI)**, built with Python 3.12, LangGraph, Gemini, and Streamlit. Telegram serves as the command and alert layer, while a read-only Streamlit web dashboard displays structured analyses persisted on a separate `data` branch.
 
 ---
 
-## 🏛️ Arsitektur Sistem
+## Architecture Overview
 
-| Mesin / Modul | File | Pemicu | Fokus & Output |
+```text
+  [Telegram Chat] (/analyze, /scan, /paper, /paperbuy, /papersell)
+         │  HTTPS POST + X-Telegram-Bot-Api-Secret-Token
+         ▼
+  [Cloudflare Worker: scripts/cloudflare_worker.js]
+    - Fail-closed gate: requires SECRET_TOKEN + ALLOWED_CHAT_ID
+    - Dispatches workflows via fine-grained PAT (Actions: Read and write only)
+         │
+         ▼
+  [GitHub Actions Workflows (main branch)]
+    ├── deep_agent.yml    ──▶ deep_agent.py (LangGraph 9-node + Time Machine)
+    ├── scanner.yml       ──▶ idx_scanner.py (IDX80 / LQ45 liquid setups)
+    ├── morning_brief.yml ──▶ morning_brief.py (Macro, flows, news, scanner)
+    ├── price_sentry.yml  ──▶ price_sentry.py (Watchlist level & % move sentry)
+    ├── paper_trade.yml   ──▶ paper_ledger.py (Human-in-the-loop paper ledger)
+    └── ci.yml            ──▶ unittest offline suite on every push / PR
+         │
+         ├──▶ [Telegram Bot API]
+         │      - Indonesian reports (<=4000 chars/chunk)
+         │      - Optional "Open full analysis" URL button on final chunk
+         │
+         ├──▶ [export_state.py] ──▶ [scripts/publish_data_branch.sh]
+         │      - Schema v1.0 JSON (budget & lot fields stripped/redacted)
+         │      - Published cleanly to orphan `data` branch (main stays clean)
+         │            │
+         │            ▼ (raw.githubusercontent.com, 5-min TTL cache)
+         │      [Streamlit Community Cloud: dashboard/app.py]
+         │        - Password-gated read-only MVP (never calls Gemini)
+         │        - Market Overview, Ticker Analysis + session Lot slider
+         │        - Conditional Paper Ledger page (hidden unless secrets set)
+         │
+         └──▶ [Private GitHub Gist] (PAPER_GIST_ID + PAPER_GIST_TOKEN)
+                - Stores personal paper_trades.json out of public git history
+                - Falls back to Actions Cache (~7-day eviction warning in status)
+```
+
+---
+
+## Core Modules & Workflows
+
+| Module / Component | File | Trigger | Purpose & Output |
 |---|---|---|---|
-| **Engine 1: Macro, Scanner & Catalyst Radar** | `morning_brief.py` | Manual / Schedule (Pra-Pembukaan BEI) | 🌅 Kondisi IHSG (`^JKSE`), USD/IDR (`IDR=X`), Emas (`GC=F`), Minyak (`CL=F`), arus likuiditas sektoral, berita RSS bertag katalis BEI, dan setup hasil **IDX80 Scanner**. |
-| **Engine 2: Intraday Price & Volatility Sentry** | `price_sentry.py` | Manual / Schedule (Sesi BEI) | 🚨 Pemantau level `watchlist.json` (`buy_below`, `sell_above`, `stop_loss`, RSI < 30), alert volatilitas `pct_move` (≥ ±3,5%), serta konteks konfirmasi volume 20H dengan de-duplikasi harian. |
-| **Engine 3: Deep Multi-Agent + Time Machine** | `deep_agent.py` | On-Demand (`/analyze <TICKER> [MODAL]` / `workflow_dispatch`) | 🔬 LangGraph 9-node pipeline: 4 Analis Domain, Debat Bull vs Bear, **Fraksi Harga BEI + Lot Gatekeeper**, **IDX Swing Time Machine (10.000x simulasi + backtest)**, dan Keputusan 5-Tier Portfolio Manager. |
-| **Broad Market Setup Scanner** | `idx_scanner.py` | `/scan` atau dipanggil `morning_brief.py` | 📡 Memindai ~80 emiten likuid IDX80/LQ45 untuk aturan `breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, dan `oversold_bounce` (disortir nilai transaksi). |
-| **Human-in-the-Loop Paper Ledger** | `paper_ledger.py` | `/paper`, `/paperbuy`, `/papersell` | 💼 Mencatat simulasi posisi 100% atas persetujuan eksplisit user (termasuk *fee* BEI, R-multiple, & *win-rate*) melalui **Private GitHub Gist** atau `paper_trades.json` lokal ter-gitignore. |
-| **Shared Quantitative Core** | `idx_quant.py` | Pustaka internal seluruh mesin | 🧮 Aturan Fraksi Harga BEI, Position Sizer Lot (100 lbr), Gatekeeper `PASS`/`BLOCK`, Swing Time Machine Monte Carlo (`seed 19`), & Tagger Berita BEI. |
+| **Engine 1: Macro, Scanner & Catalyst Radar** | `morning_brief.py` | `workflow_dispatch` (optional Mon-Fri schedule) | Macro snapshot (`^JKSE`, `IDR=X`, `GC=F`, `CL=F`), 5D vs 20D sector liquidity flows, tagged IDX RSS headlines, and IDX80 setup highlights. |
+| **Engine 2: Intraday Price & Volatility Sentry** | `price_sentry.py` | `workflow_dispatch` (optional IDX session schedule) | Monitors `watchlist.json` (`buy_below`, `sell_above`, `stop_loss`, RSI < 30), `pct_move` surges (>= +/-3.5%), and 20D volume confirmation with daily log de-duplication. |
+| **Engine 3: Deep Multi-Agent + Time Machine** | `deep_agent.py` | `/analyze <TICKER> [BUDGET]` or `workflow_dispatch` | LangGraph pipeline: 4 domain analysts -> Bull vs Bear debate -> BEI tick/lot gatekeeper (`PASS`/`BLOCK`) -> 10,000x Monte Carlo swing replay & 2Y setup backtest -> 5-tier Portfolio Manager rating. |
+| **IDX80 / LQ45 Market Scanner** | `idx_scanner.py` | `/scan [idx80\|lq45]` or `morning_brief.py` | Scans completed daily bars for `breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, and `oversold_bounce`, filtered by price (>= Rp 100) and turnover (>= Rp 5B/day). |
+| **Paper Trading Ledger** | `paper_ledger.py` | `/paper`, `/paperbuy`, `/papersell`, `/paperreset` | Tracks simulated BEI positions (100 shares/lot, 0.15% buy / 0.25% sell fees), R-multiples, and win rate using a Private Gist or Actions Cache fallback. |
+| **Shared Quantitative Core** | `idx_quant.py` | Internal library | Official IDX tick sizes (*Fraksi Harga*), lot position sizing, risk gatekeeper, Time Machine (`seed 19`), BEI news tagger, and chunked Telegram delivery with optional dashboard button. |
+| **JSON Exporter** | `export_state.py` | Invoked by `deep_agent.py`, `idx_scanner.py`, `morning_brief.py` | Validates schema `1.0`, converts `NaN`/`Inf`/NumPy values safely, strips personal budget/lot data, writes `data/` snapshots, and rebuilds `data/index.json`. |
+| **Read-Only Web Dashboard** | `dashboard/app.py` | Streamlit Community Cloud / local | Password-protected Plotly & Streamlit UI with Market Overview, Ticker Analysis + session Lot calculator, and conditional private Paper Ledger. |
 
 ---
 
-## 🔬 Engine 3: LangGraph Pipeline + Time Machine (`deep_agent.py`)
+## Project Structure
 
-```
-       [START]
-          │
-          ▼
-   1. Technical Analyst     ───▶ SMA(20/50/200), EMA(10), RSI(14), MACD, ATR(14), 52W Range (2Y OHLC)
-          │
-          ▼
-   2. Fundamentals Analyst  ───▶ P/E, PBV (Normalisasi Kurs USD/IDR), ROE, DER, Div Yield, Growth
-          │
-          ▼
-   3. News Analyst          ───▶ Google News RSS + Tag Katalis BEI ([UMA/DIVIDEN/BUYBACK/LABA]) + Flag Move ≥3%
-          │
-          ▼
-   4. Volume & Flow         ───▶ Volume Anomaly Ratio vs 20D MA & Diagnosa Akumulasi/Distribusi
-          │
-          ▼
-   5. Researcher Debate     ───▶ 🐂 Bull Researcher vs 🐻 Bear Researcher
-          │
-          ▼
-   6. Trader Proposal       ───▶ Pydantic Plan + Validasi Fraksi BEI + Lot Sizing + Risk Gate (PASS/BLOCK)
-          │
-          ▼
-   7. IDX Time Machine      ───▶ 10.000x Monte Carlo Bootstrap (15H, stop-first) + Backtest Historis 2Y
-          │
-          ▼
-   8. Portfolio Manager     ───▶ 5-Tier Rating (BUY / OVERWEIGHT / HOLD / UNDERWEIGHT / SELL)
-          │
-          ▼
-   9. Executive Delivery    ───▶ Laporan terformat rapi ke Telegram (<4000 karakter per pesan)
-          │
-          ▼
-        [END]
-```
-
----
-
-## 📂 Struktur Proyek
-
-```
+```text
 Stock-Analysis/
 ├── .github/workflows/
-│   ├── morning_brief.yml        # Workflow Engine 1
-│   ├── price_sentry.yml         # Workflow Engine 2
-│   ├── deep_agent.yml           # Workflow Engine 3 (ticker & optional budget input)
-│   ├── scanner.yml              # Workflow IDX80/LQ45 Market Scanner (/scan)
-│   └── paper_trade.yml          # Workflow Paper Trading Ledger (/paper, /paperbuy, /papersell)
+│   ├── ci.yml                     # Offline unit tests on push / PR (Python 3.12)
+│   ├── deep_agent.yml             # Deep analysis + publish JSON to `data` branch
+│   ├── scanner.yml                # IDX80/LQ45 scanner + publish JSON to `data` branch
+│   ├── morning_brief.yml          # Morning brief + publish JSON to `data` branch
+│   ├── price_sentry.yml           # Intraday watchlist & volatility alert sentry
+│   └── paper_trade.yml            # Human-in-the-loop paper ledger workflow
+├── dashboard/
+│   ├── .streamlit/
+│   │   └── secrets.toml.example   # Template for Streamlit Cloud & local secrets
+│   ├── __init__.py
+│   ├── app.py                     # Read-only Streamlit MVP UI
+│   ├── logic.py                   # Offline-testable indicators, distance & sizing logic
+│   └── requirements.txt           # Isolated dashboard dependencies (Streamlit + Plotly)
 ├── scripts/
-│   └── cloudflare_worker.js     # Webhook Telegram -> GitHub Actions REST API
+│   ├── cloudflare_worker.js       # Fail-closed Telegram webhook -> GitHub Actions API
+│   └── publish_data_branch.sh     # Pushes `data/` safely to orphan `data` branch
 ├── tests/
-│   └── test_logic.py            # Offline unit test suite
-├── idx_quant.py                 # Fraksi Harga BEI, Lot Sizing, Risk Gate, Time Machine, News Tags
-├── idx_scanner.py               # Broad IDX80 / LQ45 Setup Scanner
-├── paper_ledger.py              # Private-safe Human-in-the-Loop Paper Trade Ledger
-├── deep_agent.py                # Engine 3: LangGraph Multi-Agent + Time Machine
-├── morning_brief.py             # Engine 1: Macro, Sector Liquidity, News Tags & Scanner Brief
-├── price_sentry.py              # Engine 2: Watchlist Threshold, % Move & Volume Alert Sentry
-├── watchlist.json               # Daftar pantau saham untuk Price Sentry
-├── requirements.txt             # Dependensi Python 3.12+
-└── system_instruction.md        # Arsitektur & aturan sistem AI
+│   └── test_logic.py              # Offline unit test suite (no network required)
+├── deep_agent.py                  # Engine 3: LangGraph multi-agent analyzer
+├── export_state.py                # Schema v1.0 JSON exporter & budget redactor
+├── idx_quant.py                   # IDX ticks, lot sizing, Risk Gate, Time Machine, Telegram
+├── idx_scanner.py                 # Broad IDX80 / LQ45 setup scanner
+├── morning_brief.py               # Engine 1: Macro, liquidity & news radar
+├── paper_ledger.py                # Private-safe simulated trade ledger
+├── price_sentry.py                # Engine 2: Threshold & volume surge sentry
+├── watchlist.json                 # Watchlist levels monitored by price_sentry.py
+├── requirements.txt               # Core Python 3.12+ backend dependencies
+└── system_instruction.md          # System architecture & specification
 ```
 
 ---
 
-## ⚙️ Panduan Setup & Privasi Repo Publik
+## Setup, Secrets & Security
 
-### 1. GitHub Secrets & Variables
-Buka **Settings → Secrets and variables → Actions** pada repositori Anda:
+### 1. GitHub Repository Secrets & Variables
+Open **Settings -> Secrets and variables -> Actions** in your GitHub repository:
 
 **Repository Secrets:**
-| Nama Secret | Wajib? | Deskripsi |
+| Secret Name | Required? | Description |
 |---|---|---|
-| `BOT_TOKEN` | Wajib | Token bot Telegram dari `@BotFather` |
-| `CHAT_ID` | Wajib | Telegram Chat ID tujuan laporan |
-| `GEMINI_API_KEY` | Wajib | API Key Google Gemini |
-| `PORTFOLIO_BUDGET_IDR` | Opsional | Modal acuan pribadi (contoh: `50000000`). Jika kosong, sistem memakai benchmark generik `Rp 100.000.000` atau input manual di Telegram (`/analyze BBRI 50jt`) agar nominal modal Anda tetap privat. |
-| `PAPER_GIST_ID` | Opsional | ID **Private/Secret GitHub Gist** berisi file `paper_trades.json` (isi awal `{}`) agar catatan *paper trade* aman dan tidak pernah masuk ke riwayat git repo publik. |
-| `PAPER_GIST_TOKEN` | Opsional | GitHub PAT dengan izin `gist` untuk membaca/menulis Private Gist tersebut (otomatis fallback ke Actions Cache jika belum diisi). |
+| `BOT_TOKEN` | Yes | Telegram bot token from `@BotFather`. |
+| `CHAT_ID` | Yes | Your personal Telegram chat ID. |
+| `GEMINI_API_KEY` | Yes | Google Gemini API key. |
+| `PORTFOLIO_BUDGET_IDR` | Optional | Personal reference capital (e.g. `50000000`). Defaults to generic `100000000` benchmark if unset; never exported to the `data` branch. |
+| `PAPER_GIST_ID` | Optional | **Secret/Private GitHub Gist** ID containing `paper_trades.json` (initial content `{}`). If unset, `paper_trade.yml` falls back to Actions Cache (~7-day retention warning shown in `/paper`). |
+| `PAPER_GIST_TOKEN` | Optional | Fine-grained or classic token with `gist` scope for reading/writing the private paper-ledger Gist. |
 
-**Repository Variables (Opsional):**
-| Nama Variable | Default | Keterangan |
+**Repository Variables (Settings -> Variables):**
+| Variable Name | Default | Description |
 |---|---|---|
-| `GEMINI_MODEL` | `gemini-4-hydrogen` | Model AI primer |
-| `GEMINI_FALLBACK_MODEL` | `gemini-3.8-flash` | Model AI fallback |
-| `MAX_RISK_PCT` | `1.0` | Batas maksimal risiko rugi per transaksi (% dari modal) |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Primary Gemini model name. |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.8-flash` | Automatic fallback Gemini model name. |
+| `MAX_RISK_PCT` | `1.0` | Max risk per trade (% of capital) for Telegram lot sizing. |
+| `DASHBOARD_URL` | *(empty)* | Base URL of your deployed Streamlit app (e.g. `https://your-app.streamlit.app`). When set, `/analyze` and `/scan` attach an **"Open full analysis"** inline URL button on the last Telegram chunk. |
 
-### 2. Perintah Telegram & Keamanan Cloudflare Worker (`scripts/cloudflare_worker.js`)
-Perbarui skrip Worker Anda dengan [scripts/cloudflare_worker.js](scripts/cloudflare_worker.js). Worker sekarang menerapkan mode **fail-closed**: semua request ditolak (`403`) kecuali `ALLOWED_CHAT_ID` dan `SECRET_TOKEN` (cocok dengan `X-Telegram-Bot-Api-Secret-Token`) keduanya terkonfigurasi di Cloudflare Worker Secrets. Untuk `GITHUB_PAT`, gunakan **Fine-grained Personal Access Token** yang hanya diberi akses ke repositori ini dengan izin **`Actions: Read and write`** saja.
+### 2. Cloudflare Worker (Fail-Closed Mode)
+Deploy [scripts/cloudflare_worker.js](scripts/cloudflare_worker.js) to Cloudflare Workers with these environment **Secrets / Variables**:
+- `BOT_TOKEN`: Telegram bot token.
+- `GITHUB_PAT`: **Fine-grained Personal Access Token** scoped **only** to this repository with **only** permission **`Actions: Read and write`** (do not grant `Contents: write` to the worker).
+- `GITHUB_REPO`: `"<owner>/<repo>"` (for example `"Gracias-48/Stock-Analysis"`).
+- `GITHUB_REF`: Branch name (default `"main"`).
+- `ALLOWED_CHAT_ID`: **Required** — your Telegram numeric chat ID.
+- `SECRET_TOKEN`: **Required** — random secret string registered via Telegram `setWebhook` (`secret_token` parameter), verified against `X-Telegram-Bot-Api-Secret-Token`.
 
-Perintah yang didukung:
-- `/analyze BBRI` atau `/analyze BBRI 50jt` — Deep-dive 9 node + Time Machine + Lot Sizing BEI.
-- `/scan` atau `/scan lq45` — Pindai breakout 20H, bull flag, reclaim SMA20 & oversold bounce pada pasar BEI.
-- `/paper` — Cek ekuitas simulasi, harga mark-to-market posisi terbuka, peringatan SL/TP, dan *win-rate*.
-- `/paperbuy BBRI 2910 10 2750 3450` — Catat simulasi beli `10 lot @ Rp 2.910` (SL `2.750`, TP `3.450`).
-- `/papersell BBRI 3250` (atau `/papersell BBRI` memakai harga terakhir) — Tutup posisi & hitung net PnL + R-multiple.
-- `/paperreset 100jt` — Reset saldo awal Paper Ledger.
+> **Fail-closed guarantee:** Requests are rejected with HTTP `403` whenever `ALLOWED_CHAT_ID` or `SECRET_TOKEN` is missing, when the secret header does not match, or when a message comes from any other chat ID. Non-`POST` requests return HTTP `405`.
+
+### 3. Workflow Schedules Note
+Currently `morning_brief.yml` and `price_sentry.yml` run via `workflow_dispatch` only — automated `schedule:` cron triggers were intentionally removed in repository history (commits `42167c8` and `5f48fa8`). To re-enable scheduled runs later, add `schedule:` blocks under `on:` in those files:
+- `morning_brief.yml` (08:25 WIB / 01:25 UTC Mon-Fri): `- cron: "25 1 * * 1-5"`
+- `price_sentry.yml` (every 15 min during IDX sessions 09:00-12:00 & 13:30-15:49 WIB / 02:00-09:59 UTC Mon-Fri): `- cron: "*/15 2-9 * * 1-5"` (exact IDX session breaks are gated inside `price_sentry.py`).
+
+### 4. Telegram Bot Commands
+- `/analyze BBRI` or `/analyze BBRI 50jt` — Run 9-node deep analysis + Time Machine + BEI lot sizing.
+- `/scan` or `/scan lq45` — Run rule-based setup scanner across liquid IDX stocks.
+- `/paper` — Show simulated portfolio equity, open mark-to-market positions, and win rate.
+- `/paperbuy BBRI 2910 10 2750 3450` — Record a simulated buy (`10 lot @ Rp 2,910`, SL `2,750`, TP `3,450`).
+- `/papersell BBRI 3250` (or `/papersell BBRI`) — Close simulated position and compute net PnL & R-multiple.
+- `/paperreset 100jt` — Reset paper ledger capital.
 
 ---
 
-## 🧪 Pengujian Manual & Lokal
+## How the Orphan `data` Branch Works
+
+1. When `deep_agent.yml`, `scanner.yml`, or `morning_brief.yml` runs (with `dry_run: false`), the Python engine writes schema-validated JSON (`schema_version = "1.0"`) under gitignored `data/`:
+   - `data/analyses/<TICKER>/<YYYY-MM-DD_HHMM>.json` and `data/analyses/<TICKER>/latest.json`
+   - `data/scanner/<YYYY-MM-DD_HHMM>.json` and `data/scanner/latest.json`
+   - `data/morning_brief/<YYYY-MM-DD_HHMM>.json` and `data/morning_brief/latest.json`
+   - `data/index.json` (ticker summary, ratings, latest dates, and public `watchlist.json` thresholds)
+2. **Privacy guarantees in `export_state.py` & `scripts/publish_data_branch.sh`:**
+   - All `budget_input`, `budget_idr`, `max_risk_idr`, `lots`, `shares`, and `Rp ...` budget loss amounts are stripped or redacted before writing JSON.
+   - `NaN`, `Inf`, and NumPy/Pandas scalar types are normalized so every file is strict RFC 8259 JSON.
+   - `scripts/publish_data_branch.sh` deletes any accidental `*paper_trades*`, `*.local.json`, or `.env*` files, merges the exported JSON into an isolated orphan `data` branch using only the job-scoped `GITHUB_TOKEN` (`permissions: contents: write`), rebuilds `data/index.json` across all accumulated tickers, and pushes to `origin/data` with rebase retry on concurrent runs. `main` history stays clean.
+
+---
+
+## Deploying the Dashboard on Streamlit Community Cloud
+
+1. Push your updated `main` branch and trigger at least one non-dry-run workflow (`Morning Brief`, `IDX Market Scanner`, or `Deep Multi-Agent Stock Analysis`) so the orphan `data` branch is created on GitHub.
+2. Go to [share.streamlit.io](https://share.streamlit.io/) and click **Create app**.
+3. Configure deployment settings:
+   - **Repository:** `Gracias-48/Stock-Analysis`
+   - **Branch:** `main`
+   - **Main file path:** `dashboard/app.py` (Streamlit Cloud automatically picks up `dashboard/requirements.txt`, keeping root `requirements.txt` untouched)
+   - **Python version:** `3.12`
+4. Under **Advanced settings -> Secrets**, paste and customize from `dashboard/.streamlit/secrets.toml.example`:
+   ```toml
+   dashboard_password = "your-strong-dashboard-password"
+   data_base_url = "https://raw.githubusercontent.com/Gracias-48/Stock-Analysis/data/data"
+
+   # Optional: enable private Paper Ledger page (leave omitted to hide the page)
+   # paper_gist_id = "your-private-gist-id"
+   # paper_gist_token = "github-pat-with-gist-scope"
+   ```
+5. Deploy the app, copy its `https://<your-app>.streamlit.app` URL, and save it as a GitHub Repository Variable named **`DASHBOARD_URL`** (**Settings -> Secrets and variables -> Actions -> Variables**) so `/analyze` and `/scan` Telegram reports include the **"Open full analysis"** button.
+
+---
+
+## Local Testing & Development
 
 ```powershell
-# 1. Jalankan seluruh unit test offline
+# 1. Run full offline unit test suite (root + dashboard logic, no network needed)
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# 2. Uji Deep Agent + Time Machine + Custom Budget (Dry Run)
+# 2. Dry-run Deep Agent & verify local data/ export
 $env:DRY_RUN = "1"; .\.venv\Scripts\python.exe deep_agent.py BBRI --budget 50jt
 
-# 3. Uji IDX80 Market Scanner (Dry Run)
+# 3. Dry-run IDX Scanner & Morning Brief
 $env:DRY_RUN = "1"; .\.venv\Scripts\python.exe idx_scanner.py
-
-# 4. Uji Morning Brief & Price Sentry (Dry Run)
 $env:DRY_RUN = "1"; .\.venv\Scripts\python.exe morning_brief.py
-$env:DRY_RUN = "1"; $env:FORCE_RUN = "1"; .\.venv\Scripts\python.exe price_sentry.py
 
-# 5. Uji Paper Ledger lokal (tersimpan ke paper_trades.json ter-gitignore)
-.\.venv\Scripts\python.exe paper_ledger.py --dry-run reset 50jt
-.\.venv\Scripts\python.exe paper_ledger.py --dry-run buy BBRI 2910 5 --stop 2750 --target 3450
-.\.venv\Scripts\python.exe paper_ledger.py --dry-run status
+# 4. Run Streamlit dashboard locally (install dashboard/requirements.txt in a local env first)
+# streamlit run dashboard/app.py
 ```
 
 ---
 
-## 🛡️ Catatan Risiko & Ketahanan Sistem
-- **Stop Loss adalah Rencana, Bukan Jaminan:** Pada pasar cepat atau pembukaan *gap down* / ARB beruntun di BEI, harga eksekusi aktual dapat bergeser melewati level Stop Loss. Time Machine menggunakan asumsi konservatif *stop-first* pada setiap bar historis namun tetap bukan jaminan prediksi masa depan.
-- **Data Yahoo Finance Bersifat Unofficial & Delayed:** Bar harian dan indeks `.JK` ditujukan untuk analisis *swing* dan pemindaian aturan objektif; selalu konfirmasi harga *bid/offer* di aplikasi sekuritas Anda sebelum memasukkan order.
-- **Privasi Repo Publik:** `paper_trades.json`, `*.local.json`, dan `daily_alerts.log` masuk ke `.gitignore` agar data sensitif tidak pernah ter-commit secara tidak sengaja.
+## Risk & Data Disclaimer
+
+- **Not financial advice:** All ratings, AI debates, scanner hits, and Time Machine outputs are for informational and educational decision-support only.
+- **Unofficial & delayed data:** Market prices and fundamentals come from unofficial, delayed Yahoo Finance feeds. Always verify live bid/offer depth and corporate actions with your broker before placing orders.
+- **Stop Loss is not guaranteed:** Fast gap-downs / Auto Reject Bawah (ARB) on IDX can cause actual fills worse than planned Stop Loss levels.
