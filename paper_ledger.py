@@ -83,6 +83,24 @@ def _gist_credentials() -> tuple[str, str]:
     return gist_id, token
 
 
+def is_using_actions_cache_fallback(
+    gist_id: str | None = None,
+    gist_token: str | None = None,
+    actions_cache_env: str | None = None,
+) -> bool:
+    """Return True when the ledger is running in GitHub Actions without Private Gist storage."""
+    gid = gist_id if gist_id is not None else _gist_credentials()[0]
+    tok = gist_token if gist_token is not None else _gist_credentials()[1]
+    if gid and tok:
+        return False
+    flag = (
+        actions_cache_env
+        if actions_cache_env is not None
+        else (os.getenv("PAPER_ACTIONS_CACHE") or os.getenv("GITHUB_ACTIONS") or "")
+    ).strip().lower()
+    return flag in {"1", "true", "yes"}
+
+
 def load_ledger(local_path: Path = DEFAULT_LEDGER_PATH,
                 gist_id: str | None = None,
                 gist_token: str | None = None) -> dict[str, Any]:
@@ -403,7 +421,7 @@ def evaluate_ledger_status(
     }
 
 
-def format_status_telegram(summary: dict[str, Any]) -> str:
+def format_status_telegram(summary: dict[str, Any], cache_fallback: bool = False) -> str:
     lines = [
         "💼 *PAPER TRADING LEDGER (SIMULASI BEI)*",
         "━━━━━━━━━━━━━━━━━━━━━",
@@ -447,6 +465,10 @@ def format_status_telegram(summary: dict[str, Any]) -> str:
         "",
         "💡 *Perintah:* `/paperbuy TICKER HARGA LOT [SL] [TP]` | `/papersell TICKER [HARGA] [LOT]`",
     ]
+    if cache_fallback:
+        lines.append(
+            "⚠️ _Peringatan: PAPER_GIST_ID/token belum diset; ledger memakai Actions Cache yang dapat terhapus otomatis setelah ~7 hari._"
+        )
     return "\n".join(lines).strip()
 
 
@@ -533,7 +555,7 @@ def main() -> int:
 
         # status
         summary = evaluate_ledger_status(ledger)
-        msg = format_status_telegram(summary)
+        msg = format_status_telegram(summary, cache_fallback=is_using_actions_cache_fallback())
         return _deliver_or_print(msg, dry_run)
 
     except LedgerError as exc:

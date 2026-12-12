@@ -16,27 +16,30 @@
  *
  * Required Cloudflare Worker Environment Variables / Secrets:
  * - BOT_TOKEN: Telegram Bot Token
- * - GITHUB_PAT: GitHub Personal Access Token (`repo` or `actions:write`)
+ * - GITHUB_PAT: Fine-grained GitHub PAT scoped ONLY to this repository with permission
+ *   `Actions: Read and write` (no code/contents write permission needed)
  * - GITHUB_REPO: "Owner/Repo" format (e.g. "Gracias-48/Stock-Analysis")
  * - GITHUB_REF: Branch name (Default: "main")
- * - ALLOWED_CHAT_ID: (Optional) Limit execution to your personal Telegram Chat ID
- * - SECRET_TOKEN: (Optional) X-Telegram-Bot-Api-Secret-Token verification
+ * - ALLOWED_CHAT_ID: (Required, fail-closed) Your personal Telegram Chat ID
+ * - SECRET_TOKEN: (Required, fail-closed) X-Telegram-Bot-Api-Secret-Token verification
  */
 
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== "POST") {
-      return new Response(JSON.stringify({ status: "ok", message: "IDX Stock Agent Webhook Active" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return new Response("Method Not Allowed", { status: 405 });
     }
 
-    if (env.SECRET_TOKEN) {
-      const headerToken = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-      if (headerToken !== env.SECRET_TOKEN) {
-        return new Response("Unauthorized", { status: 403 });
-      }
+    // Fail-closed: refuse all requests unless both SECRET_TOKEN and ALLOWED_CHAT_ID are configured
+    const expectedSecret = String(env.SECRET_TOKEN || "").trim();
+    const allowedChatId = String(env.ALLOWED_CHAT_ID || "").trim();
+    if (!expectedSecret || !allowedChatId) {
+      return new Response("Forbidden: Worker security secrets not configured", { status: 403 });
+    }
+
+    const headerToken = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+    if (headerToken !== expectedSecret) {
+      return new Response("Unauthorized", { status: 403 });
     }
 
     try {
@@ -47,16 +50,18 @@ export default {
         return new Response("OK", { status: 200 });
       }
 
-      const chatId = message.chat.id;
+      const chatId = message?.chat?.id;
       const text = message.text.trim();
 
-      if (env.ALLOWED_CHAT_ID && String(chatId) !== String(env.ALLOWED_CHAT_ID)) {
-        await sendTelegramMessage(
-          env.BOT_TOKEN,
-          chatId,
-          "⛔ *Akses Ditolak*\nMaaf, bot ini diset khusus untuk private tracking pemilik repositori."
-        );
-        return new Response("OK", { status: 200 });
+      if (chatId === undefined || chatId === null || String(chatId) !== allowedChatId) {
+        if (chatId !== undefined && chatId !== null && env.BOT_TOKEN) {
+          await sendTelegramMessage(
+            env.BOT_TOKEN,
+            chatId,
+            "⛔ *Akses Ditolak*\nMaaf, bot ini diset khusus untuk private tracking pemilik repositori."
+          );
+        }
+        return new Response("Forbidden", { status: 403 });
       }
 
       const helpMatch = text.match(/^\/(?:start|help)(?:@\w+)?$/i);

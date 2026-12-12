@@ -542,6 +542,27 @@ class PaperLedgerTest(unittest.TestCase):
             self.assertEqual(summary_after["win_rate_pct"], 100.0)
             self.assertEqual(summary_after["avg_r"], 2.0)
 
+    def test_actions_cache_fallback_warning(self) -> None:
+        self.assertTrue(pl.is_using_actions_cache_fallback(gist_id="", gist_token="", actions_cache_env="1"))
+        self.assertFalse(pl.is_using_actions_cache_fallback(gist_id="abc", gist_token="tok", actions_cache_env="1"))
+        self.assertFalse(pl.is_using_actions_cache_fallback(gist_id="", gist_token="", actions_cache_env="0"))
+
+        summary = pl.evaluate_ledger_status(pl.new_empty_ledger(50_000_000.0), quote_fn=lambda sym: None)
+        msg_no_warn = pl.format_status_telegram(summary, cache_fallback=False)
+        msg_warn = pl.format_status_telegram(summary, cache_fallback=True)
+        self.assertNotIn("7 hari", msg_no_warn)
+        self.assertIn("7 hari", msg_warn)
+        self.assertIn("Actions Cache", msg_warn)
+
+
+class CloudflareWorkerSecurityTest(unittest.TestCase):
+    def test_worker_is_fail_closed_for_missing_secrets(self) -> None:
+        worker_src = (Path(__file__).resolve().parent.parent / "scripts" / "cloudflare_worker.js").read_text(encoding="utf-8")
+        self.assertIn("if (!expectedSecret || !allowedChatId)", worker_src)
+        self.assertIn("Actions: Read and write", worker_src)
+        self.assertNotIn("ALLOWED_CHAT_ID: (Optional)", worker_src)
+        self.assertNotIn("SECRET_TOKEN: (Optional)", worker_src)
+
 
 class PriceSentryUpgradeTest(unittest.TestCase):
     def test_pct_move_and_volume_badge(self) -> None:

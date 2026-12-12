@@ -104,8 +104,10 @@ Buka **Settings → Secrets and variables → Actions** pada repositori Anda:
 | `GEMINI_FALLBACK_MODEL` | `gemini-3.8-flash` | Model AI fallback |
 | `MAX_RISK_PCT` | `1.0` | Batas maksimal risiko rugi per transaksi (% dari modal) |
 
-### 2. Perintah Telegram (via `scripts/cloudflare_worker.js`)
-Perbarui skrip Worker Anda dengan [scripts/cloudflare_worker.js](scripts/cloudflare_worker.js) untuk mendukung seluruh perintah berikut:
+### 2. Perintah Telegram & Keamanan Cloudflare Worker (`scripts/cloudflare_worker.js`)
+Perbarui skrip Worker Anda dengan [scripts/cloudflare_worker.js](scripts/cloudflare_worker.js). Worker sekarang menerapkan mode **fail-closed**: semua request ditolak (`403`) kecuali `ALLOWED_CHAT_ID` dan `SECRET_TOKEN` (cocok dengan `X-Telegram-Bot-Api-Secret-Token`) keduanya terkonfigurasi di Cloudflare Worker Secrets. Untuk `GITHUB_PAT`, gunakan **Fine-grained Personal Access Token** yang hanya diberi akses ke repositori ini dengan izin **`Actions: Read and write`** saja.
+
+Perintah yang didukung:
 - `/analyze BBRI` atau `/analyze BBRI 50jt` — Deep-dive 9 node + Time Machine + Lot Sizing BEI.
 - `/scan` atau `/scan lq45` — Pindai breakout 20H, bull flag, reclaim SMA20 & oversold bounce pada pasar BEI.
 - `/paper` — Cek ekuitas simulasi, harga mark-to-market posisi terbuka, peringatan SL/TP, dan *win-rate*.

@@ -87,6 +87,7 @@ jobs:
           PAPER_GIST_ID: ${{ secrets.PAPER_GIST_ID }}
           PAPER_GIST_TOKEN: ${{ secrets.PAPER_GIST_TOKEN }}
           PORTFOLIO_BUDGET_IDR: ${{ secrets.PORTFOLIO_BUDGET_IDR || vars.PORTFOLIO_BUDGET_IDR }}
+          PAPER_ACTIONS_CACHE: "1"
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
