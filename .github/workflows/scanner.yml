@@ -25,6 +25,8 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     env:
       TZ: Asia/Jakarta
     steps:
@@ -49,3 +51,7 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python idx_scanner.py --telegram
+
+      - name: Publish exported JSON to data branch
+        if: ${{ !inputs.dry_run }}
+        run: bash scripts/publish_data_branch.sh "chore(data): update scanner results (${{ inputs.universe }})"

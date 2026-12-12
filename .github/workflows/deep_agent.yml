@@ -30,6 +30,8 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     env:
       TZ: Asia/Jakarta
     steps:
@@ -59,3 +61,7 @@ jobs:
           GEMINI_FALLBACK_MODEL: ${{ vars.GEMINI_FALLBACK_MODEL }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python deep_agent.py
+
+      - name: Publish exported JSON to data branch
+        if: ${{ !inputs.dry_run }}
+        run: bash scripts/publish_data_branch.sh "chore(data): update analysis for ${{ inputs.ticker }}"

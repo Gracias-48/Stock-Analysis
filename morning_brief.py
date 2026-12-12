@@ -39,6 +39,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from export_state import export_morning_brief_state, export_scanner_state
 from idx_quant import (
     TELEGRAM_MAX_LEN,
     send_telegram,
@@ -632,6 +633,22 @@ def main() -> int:
 
     if not brief:
         brief = build_fallback_brief(header, macro, headlines, flows=flows, scan_result=scan_result)
+
+    try:
+        if scan_result:
+            export_scanner_state(scan_result)
+        exported = export_morning_brief_state(
+            as_of=now.strftime("%Y-%m-%d"),
+            macro=macro,
+            sector_flows=flows,
+            headlines=headlines,
+            brief_text=brief,
+            scan_as_of=(scan_result or {}).get("as_of"),
+            now_dt=now,
+        )
+        log.info("Exported morning brief JSON -> %s", exported["latest"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Failed to export morning brief JSON: %s", exc)
 
     if dry_run:
         print("\n" + "=" * 60 + "\n" + brief + "\n" + "=" * 60)

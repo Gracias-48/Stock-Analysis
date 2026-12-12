@@ -49,6 +49,7 @@ from google.genai import types
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
+from export_state import export_analysis_state
 from idx_quant import (
     DEFAULT_HORIZON_DAYS,
     DEFAULT_REPLAYS,
@@ -140,7 +141,7 @@ class AgentState(TypedDict, total=False):
     quote_freshness: str
     budget_input: str
     watchlist_entry: dict[str, Any] | None
-    ohlcv_records: list[dict[str, float]]
+    ohlcv_records: list[dict[str, Any]]
     technical: dict[str, Any]
     fundamentals: dict[str, Any]
     news: list[dict[str, Any]]
@@ -258,7 +259,7 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
     }
     as_of_str = datetime.now(WIB).strftime("%Y-%m-%d")
     quote_freshness = "Data harga belum tersedia"
-    ohlcv_records: list[dict[str, float]] = []
+    ohlcv_records: list[dict[str, Any]] = []
 
     try:
         df = yf.Ticker(symbol).history(period="2y", interval="1d", auto_adjust=False, actions=False)
@@ -282,10 +283,15 @@ def technical_analyst(state: AgentState) -> dict[str, Any]:
 
             if {"Open", "High", "Low", "Close"}.issubset(df.columns):
                 cols_keep = ["Open", "High", "Low", "Close"] + (["Volume"] if "Volume" in df.columns else [])
-                ohlcv_records = [
-                    {str(k): float(v) for k, v in row.items()}
-                    for row in df[cols_keep].tail(520).to_dict(orient="records")
-                ]
+                df_tail = df[cols_keep].tail(520)
+                ohlcv_records = []
+                for idx_dt, row in df_tail.iterrows():
+                    rec: dict[str, Any] = {
+                        "Date": idx_dt.strftime("%Y-%m-%d") if hasattr(idx_dt, "strftime") else str(idx_dt)[:10]
+                    }
+                    for k, v in row.items():
+                        rec[str(k)] = float(v)
+                    ohlcv_records.append(rec)
 
             if len(closes) >= 2:
                 prev = float(closes.iloc[-2])
@@ -971,6 +977,12 @@ def main() -> int:
     if not report:
         log.error("Failed to generate deep report for %s", ticker)
         return 1
+
+    try:
+        exported = export_analysis_state(final_state)
+        log.info("Exported structured JSON for %s -> %s", ticker, exported["latest"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Failed to export structured JSON for %s: %s", ticker, exc)
 
     if dry_run:
         print("\n" + "=" * 60 + "\n" + report + "\n" + "=" * 60)

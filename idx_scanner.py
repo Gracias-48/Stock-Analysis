@@ -34,6 +34,7 @@ from typing import Any
 import pandas as pd
 import yfinance as yf
 
+from export_state import export_scanner_state
 from idx_quant import is_num, send_telegram
 
 WIB = timezone(timedelta(hours=7), name="WIB")
@@ -192,6 +193,7 @@ def scan_frames(
     illiquid = 0
     failed = 0
     hits: list[dict[str, Any]] = []
+    quotes: dict[str, dict[str, Any]] = {}
     latest_date: str | None = None
 
     for ticker, df in ticker_frames.items():
@@ -219,16 +221,28 @@ def scan_frames(
         avg_turnover_20 = sum(c * v for c, v in zip(closes[-20:], volumes[-20:])) / 20.0
         vol_ratio = round(last_vol / avg_vol_20, 2) if avg_vol_20 > 0 else None
 
+        idx_last = clean.index[-1]
+        bar_date = idx_last.strftime("%Y-%m-%d") if hasattr(idx_last, "strftime") else str(idx_last)[:10]
+
+        tags, metrics = find_setups(closes)
+        quotes[ticker] = {
+            "close": last_close,
+            "change_pct": metrics.get("change_pct"),
+            "rsi": metrics.get("rsi"),
+            "ma20": metrics.get("ma20"),
+            "vol_ratio_20d": vol_ratio,
+            "turnover_b": round(last_turnover / 1e9, 2),
+            "bar_date": bar_date,
+            "sector": sectors.get(ticker, "Lainnya"),
+        }
+
         if last_close < min_price or avg_turnover_20 < min_turnover_idr:
             illiquid += 1
             continue
 
-        idx_last = clean.index[-1]
-        bar_date = idx_last.strftime("%Y-%m-%d") if hasattr(idx_last, "strftime") else str(idx_last)[:10]
         if latest_date is None or bar_date > latest_date:
             latest_date = bar_date
 
-        tags, metrics = find_setups(closes)
         if tags:
             hits.append({
                 "ticker": ticker,
@@ -257,6 +271,7 @@ def scan_frames(
         "hit_count": len(hits),
         "hits": hits,
         "by_setup": grouped,
+        "quotes": quotes,
     }
 
 
@@ -391,6 +406,12 @@ def main() -> int:
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
+
+    try:
+        exported = export_scanner_state(result)
+        log.info("Exported scanner JSON -> %s", exported["latest"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Failed to export scanner JSON: %s", exc)
 
     msg = format_scanner_telegram(result)
     dry_run = args.dry_run or os.getenv("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}

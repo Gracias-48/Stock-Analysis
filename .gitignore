@@ -4,8 +4,12 @@ paper_trades.json
 *.local.json
 trader/
 
+# Exported JSON (published exclusively to the orphan `data` branch, never main)
+data/
+
 # Secrets
 .env
+dashboard/.streamlit/secrets.toml
 
 # Python
 __pycache__/

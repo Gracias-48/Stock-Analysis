@@ -5,6 +5,7 @@ Run from the project root:
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import numpy as np  # noqa: E402
+import export_state as es  # noqa: E402
 import morning_brief as mb  # noqa: E402
 import price_sentry as ps  # noqa: E402
 import deep_agent as da  # noqa: E402
@@ -579,6 +582,117 @@ class PriceSentryUpgradeTest(unittest.TestCase):
         self.assertIn("pct_move", alerts)
         self.assertIn("VOLATILITY SURGE: BBRI (+5.00%)", alerts["pct_move"])
         self.assertIn("Vol: 2.1x 20D", alerts["pct_move"])
+
+
+class ExportStateTest(unittest.TestCase):
+    def test_export_analysis_sanitizes_nan_and_redacts_budget_and_builds_index(self) -> None:
+        sample_state = {
+            "ticker": "BBRI",
+            "as_of": "2026-11-18",
+            "company_name": "PT Bank Rakyat Indonesia",
+            "sector": "Perbankan",
+            "budget_input": "50jt",
+            "ohlcv_records": [
+                {"Date": "2026-11-18", "Open": np.float64(2900.0), "High": 2950.0, "Low": 2880.0, "Close": 2910.0, "Volume": np.int64(120_000_000)}
+            ],
+            "technical": {"price": np.float64(2910.0), "rsi_14": float("nan"), "sma_20": float("inf")},
+            "fundamentals": {"pe": 8.2, "pbv": 1.65},
+            "news": [{"title": "Laba BBRI Naik", "source": "Kontan", "link": "https://example.com", "published": "2026-11-18", "tags": ["LABA"]}],
+            "volume_flow": {"vol_ratio_20d": 1.4, "signal": "Akumulasi"},
+            "bull_thesis": "Valuasi murah",
+            "bear_thesis": "Kredit mikro melambat",
+            "trader_plan": {"action": "Akumulasi Beli", "entry_range": "Rp 2.880 - Rp 2.920", "entry_mid": 2900.0, "target_price": 3300.0, "stop_loss": 2750.0, "risk_reward_ratio": 2.67},
+            "risk_check": {
+                "verdict": "BLOCK",
+                "reasons": ["1 Lot minimal membutuhkan risiko ~Rp 200,000, melebihi batas rugi Rp 500,000 (1.0% modal)."],
+                "warnings": [],
+                "budget_idr": 50_000_000.0,
+                "is_custom_budget": True,
+                "max_risk_pct": 1.0,
+                "max_risk_idr": 500_000.0,
+                "lots": 11,
+                "shares": 1100,
+                "order_value_idr": 3_190_000.0,
+                "live_rr": 2.67,
+            },
+            "time_machine": {"available": True, "p_target": 0.42, "p_stop": 0.25, "p_neither": 0.33, "avg_r": 0.45},
+            "history_backtest": {"available": True, "setups": {}},
+            "portfolio_decision": {
+                "rating": "OVERWEIGHT",
+                "time_horizon": "2-6 minggu",
+                "allocation_advice": "11 Lot (maks. 1.0% risiko modal)",
+                "strategic_summary": "Layak pantau.",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            wl = Path(tmp) / "watchlist.json"
+            wl.write_text('[{"ticker": "BBRI", "sector": "Perbankan", "buy_below": 2850, "sell_above": 3450, "stop_loss": 2700}]', encoding="utf-8")
+
+            dt = datetime(2026, 11, 18, 9, 30, tzinfo=es.WIB)
+            paths = es.export_analysis_state(sample_state, data_dir=data_dir, now_dt=dt, watchlist_path=wl)
+
+            self.assertTrue((data_dir / "analyses" / "BBRI" / "2026-11-18_0930.json").exists())
+            self.assertTrue(paths["latest"].exists())
+            self.assertTrue(paths["index"].exists())
+
+            saved = json.loads(paths["latest"].read_text(encoding="utf-8"))
+            self.assertEqual(saved["schema_version"], es.SCHEMA_VERSION)
+            self.assertIsNone(saved["technical"]["rsi_14"])
+            self.assertIsNone(saved["technical"]["sma_20"])
+            self.assertEqual(saved["ohlcv_records"][0]["Volume"], 120_000_000)
+            self.assertNotIn("budget_input", saved)
+            self.assertNotIn("lots", saved["risk_check"])
+            self.assertNotIn("budget_idr", saved["risk_check"])
+            self.assertNotIn("500,000", saved["risk_check"]["reasons"][0])
+            self.assertNotIn("11 Lot", saved["portfolio_decision"]["allocation_advice"])
+            self.assertEqual(es.validate_payload(saved), [])
+
+            idx = json.loads(paths["index"].read_text(encoding="utf-8"))
+            self.assertEqual(len(idx["tickers"]), 1)
+            self.assertEqual(idx["tickers"][0]["rating"], "OVERWEIGHT")
+            self.assertEqual(idx["watchlist"][0]["ticker"], "BBRI")
+
+            bad = dict(saved)
+            bad["schema_version"] = "0.0"
+            bad["risk_check"] = {"verdict": "PASS", "lots": 5}
+            errs = es.validate_payload(bad)
+            self.assertGreaterEqual(len(errs), 2)
+
+    def test_export_scanner_and_morning_brief(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            wl = Path(tmp) / "watchlist.json"
+            wl.write_text("[]", encoding="utf-8")
+            dt = datetime(2026, 11, 18, 8, 25, tzinfo=es.WIB)
+
+            scan_res = {
+                "as_of": "2026-11-18",
+                "universe": "IDX80",
+                "requested": 1,
+                "usable": 1,
+                "failed": 0,
+                "illiquid": 0,
+                "hit_count": 1,
+                "hits": [{"ticker": "BBRI", "setups": ["breakout_20d"], "close": 3100.0}],
+                "by_setup": {"breakout_20d": [{"ticker": "BBRI"}]},
+                "quotes": {"BBRI": {"close": 3100.0, "bar_date": "2026-11-18"}},
+            }
+            es.export_scanner_state(scan_res, data_dir=data_dir, now_dt=dt, watchlist_path=wl)
+            es.export_morning_brief_state(
+                as_of="2026-11-18",
+                macro={"IHSG": {"close": 7200.0, "change_pct": 0.5}},
+                sector_flows={"Perbankan": 12.3},
+                headlines=[],
+                brief_text="Ringkasan pagi",
+                scan_as_of="2026-11-18",
+                data_dir=data_dir,
+                now_dt=dt,
+                watchlist_path=wl,
+            )
+            idx = json.loads((data_dir / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(idx["scanner_as_of"], "2026-11-18")
+            self.assertEqual(idx["morning_brief_as_of"], "2026-11-18")
 
 
 if __name__ == "__main__":
