@@ -35,7 +35,7 @@ import pandas as pd
 import yfinance as yf
 
 from export_state import export_scanner_state
-from idx_quant import is_num, send_telegram
+from idx_quant import build_dashboard_reply_markup, is_num, send_telegram
 
 WIB = timezone(timedelta(hours=7), name="WIB")
 
@@ -423,7 +423,9 @@ def main() -> int:
         if not (bot_token and chat_id):
             log.error("BOT_TOKEN and CHAT_ID must be set when sending to Telegram.")
             return 1
-        send_telegram(msg, bot_token, chat_id)
+        top_hit = result["hits"][0]["ticker"] if result.get("hits") else None
+        reply_markup = build_dashboard_reply_markup(os.getenv("DASHBOARD_URL"), ticker=top_hit)
+        send_telegram(msg, bot_token, chat_id, reply_markup=reply_markup)
     else:
         print("\n" + "=" * 60 + "\n" + msg + "\n" + "=" * 60)
     return 0

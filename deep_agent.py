@@ -54,6 +54,7 @@ from idx_quant import (
     DEFAULT_HORIZON_DAYS,
     DEFAULT_REPLAYS,
     DEFAULT_SEED,
+    build_dashboard_reply_markup,
     parse_budget_str,
     replay_historical_setup,
     resolve_risk_config,
@@ -989,7 +990,8 @@ def main() -> int:
         return 0
 
     try:
-        send_telegram(report, bot_token, chat_id)
+        reply_markup = build_dashboard_reply_markup(os.getenv("DASHBOARD_URL"), ticker=ticker)
+        send_telegram(report, bot_token, chat_id, reply_markup=reply_markup)
     except Exception as exc:  # noqa: BLE001
         log.error("Failed to send deep report to Telegram: %s", exc)
         return 1

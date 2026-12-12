@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -774,6 +775,73 @@ class DashboardLogicTest(unittest.TestCase):
 
         app_path = Path(__file__).resolve().parent.parent / "dashboard" / "app.py"
         ast.parse(app_path.read_text(encoding="utf-8"))
+
+
+class TelegramDashboardLinkTest(unittest.TestCase):
+    def test_reply_markup_helpers(self) -> None:
+        self.assertIsNone(iq.build_dashboard_url(None, "BBRI"))
+        self.assertIsNone(iq.build_dashboard_reply_markup("  ", "BBRI"))
+        self.assertIsNone(iq.build_dashboard_reply_markup("not-a-url", "BBRI"))
+
+        markup = iq.build_dashboard_reply_markup("https://idx-app.streamlit.app", "bbri.jk")
+        self.assertEqual(
+            markup,
+            {"inline_keyboard": [[{"text": "Open full analysis", "url": "https://idx-app.streamlit.app?ticker=BBRI"}]]},
+        )
+        scan_markup = iq.build_dashboard_reply_markup("https://idx-app.streamlit.app", None)
+        self.assertEqual(
+            scan_markup,
+            {"inline_keyboard": [[{"text": "Open full analysis", "url": "https://idx-app.streamlit.app"}]]},
+        )
+
+    def test_send_telegram_attaches_button_only_to_final_chunk(self) -> None:
+        long_msg = ("Line " + ("X" * 90) + "\n") * 60  # > 4000 chars -> 2 chunks
+        sent_payloads: list[dict] = []
+
+        class _Resp:
+            def __init__(self, code: int = 200, body: dict | None = None) -> None:
+                self.status_code = code
+                self.ok = 200 <= code < 300
+                self._body = body or {"ok": True}
+                self.text = json.dumps(self._body)
+
+            def json(self) -> dict:
+                return self._body
+
+        def fake_post(url: str, json: dict, timeout: int) -> _Resp:  # noqa: A002
+            sent_payloads.append(json)
+            return _Resp(200)
+
+        markup = iq.build_dashboard_reply_markup("https://idx-app.streamlit.app", "BBRI")
+        with patch("requests.post", side_effect=fake_post):
+            iq.send_telegram(long_msg, "tok", "123", reply_markup=markup)
+
+        self.assertGreaterEqual(len(sent_payloads), 2)
+        for p in sent_payloads[:-1]:
+            self.assertNotIn("reply_markup", p)
+        self.assertEqual(sent_payloads[-1]["reply_markup"], markup)
+
+        # Without DASHBOARD_URL (reply_markup=None), payloads contain no reply_markup at all
+        sent_payloads.clear()
+        with patch("requests.post", side_effect=fake_post):
+            iq.send_telegram(long_msg, "tok", "123")
+        for p in sent_payloads:
+            self.assertNotIn("reply_markup", p)
+
+        # Markdown parse 400 fallback preserves reply_markup on plain-text resend
+        fallback_calls: list[dict] = []
+
+        def fake_post_400_then_200(url: str, json: dict, timeout: int) -> _Resp:  # noqa: A002
+            fallback_calls.append(json)
+            if len(fallback_calls) == 1:
+                return _Resp(400, {"ok": False, "description": "Bad Request: can't parse entities"})
+            return _Resp(200)
+
+        with patch("requests.post", side_effect=fake_post_400_then_200):
+            iq.send_telegram("*BBRI* plan", "tok", "123", reply_markup=markup)
+        self.assertEqual(len(fallback_calls), 2)
+        self.assertNotIn("parse_mode", fallback_calls[1])
+        self.assertEqual(fallback_calls[1]["reply_markup"], markup)
 
 
 if __name__ == "__main__":

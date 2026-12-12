@@ -49,6 +49,7 @@ jobs:
           SCAN_UNIVERSE: ${{ inputs.universe }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          DASHBOARD_URL: ${{ vars.DASHBOARD_URL || secrets.DASHBOARD_URL }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python idx_scanner.py --telegram
 

@@ -21,6 +21,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
 
@@ -602,7 +603,37 @@ def split_message(text: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
     return chunks
 
 
-def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
+def build_dashboard_url(base_url: str | None, ticker: str | None = None) -> str | None:
+    """Return a clean dashboard deep-link URL when base_url is configured, else None."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return None
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    clean_ticker = (ticker or "").strip().upper().removesuffix(".JK")
+    if not clean_ticker:
+        return raw
+    params = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "ticker"]
+    params.append(("ticker", clean_ticker))
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(params), parsed.fragment))
+
+
+def build_dashboard_reply_markup(base_url: str | None, ticker: str | None = None) -> dict[str, Any] | None:
+    """Build Telegram inline_keyboard URL button pointing to the dashboard, or None if unset."""
+    url = build_dashboard_url(base_url, ticker=ticker)
+    if not url:
+        return None
+    return {"inline_keyboard": [[{"text": "Open full analysis", "url": url}]]}
+
+
+def _send_chunk(
+    text: str,
+    token: str,
+    chat_id: str,
+    attempts: int = 4,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
     import requests
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -612,6 +643,8 @@ def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
         "parse_mode": "Markdown",
         "disable_web_page_preview": True,
     }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     for attempt in range(1, attempts + 1):
         try:
             resp = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
@@ -637,8 +670,13 @@ def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
             continue
         if resp.status_code == 400 and "parse" in description.lower() and "parse_mode" in payload:
             log.warning("Telegram rejected Markdown (%s); resending as plain text.", description)
-            payload = {"chat_id": chat_id, "text": strip_markdown(text),
-                       "disable_web_page_preview": True}
+            payload = {
+                "chat_id": chat_id,
+                "text": strip_markdown(text),
+                "disable_web_page_preview": True,
+            }
+            if reply_markup:
+                payload["reply_markup"] = reply_markup
             continue
         if resp.status_code >= 500:
             time.sleep(2 ** attempt)
@@ -647,7 +685,15 @@ def _send_chunk(text: str, token: str, chat_id: str, attempts: int = 4) -> None:
     raise RuntimeError("Telegram delivery failed after retries")
 
 
-def send_telegram(text: str, token: str, chat_id: str) -> None:
-    for chunk in split_message(text):
-        _send_chunk(chunk, token, chat_id)
+def send_telegram(
+    text: str,
+    token: str,
+    chat_id: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
+    chunks = split_message(text)
+    last_idx = len(chunks) - 1
+    for idx, chunk in enumerate(chunks):
+        chunk_markup = reply_markup if (reply_markup and idx == last_idx) else None
+        _send_chunk(chunk, token, chat_id, reply_markup=chunk_markup)
     log.info("Message delivered to Telegram.")
