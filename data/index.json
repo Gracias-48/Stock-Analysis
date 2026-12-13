@@ -1,9 +1,27 @@
 {
   "schema_version": "1.0",
   "kind": "index",
-  "exported_at": "2026-12-13T16:20:10.668165+07:00",
+  "exported_at": "2026-12-13T16:34:26.000139+07:00",
   "scanner_as_of": "2026-12-11",
   "morning_brief_as_of": null,
   "watchlist": [],
-  "tickers": []
+  "tickers": [
+    {
+      "ticker": "JPFA",
+      "company_name": "PT Japfa Comfeed Indonesia Tbk",
+      "sector": "Consumer Defensive",
+      "as_of": "2026-12-11",
+      "exported_at": "2026-12-13T16:34:23.204330+07:00",
+      "price": 1335.0,
+      "change_1d": -3.6101083032490973,
+      "rating": "HOLD",
+      "action": "Buy on Weakness",
+      "entry_range": "Rp 1,280 - Rp 1,320",
+      "target_price": 1440.0,
+      "stop_loss": 1230.0,
+      "risk_verdict": "BLOCK",
+      "p_target": 0.2823,
+      "latest_path": "analyses/JPFA/latest.json"
+    }
+  ]
 }
