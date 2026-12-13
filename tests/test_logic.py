@@ -17,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
+import yaml  # noqa: E402
 import export_state as es  # noqa: E402
 import dashboard.logic as dl  # noqa: E402
 import morning_brief as mb  # noqa: E402
@@ -842,6 +843,24 @@ class TelegramDashboardLinkTest(unittest.TestCase):
         self.assertEqual(len(fallback_calls), 2)
         self.assertNotIn("parse_mode", fallback_calls[1])
         self.assertEqual(fallback_calls[1]["reply_markup"], markup)
+
+
+class WorkflowYamlValidationTest(unittest.TestCase):
+    def test_all_workflows_parse_and_dispatchable_ones_have_workflow_dispatch(self) -> None:
+        wf_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        wf_files = sorted(wf_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(wf_files), 6)
+
+        parsed = {}
+        for wf in wf_files:
+            doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+            self.assertIsInstance(doc, dict, f"{wf.name} did not parse to a mapping")
+            parsed[wf.name] = doc
+
+        for name in ("deep_agent.yml", "scanner.yml", "morning_brief.yml", "price_sentry.yml", "paper_trade.yml"):
+            self.assertIn(name, parsed)
+            triggers = parsed[name].get("on") or parsed[name].get(True) or {}
+            self.assertIn("workflow_dispatch", triggers, f"{name} missing workflow_dispatch trigger")
 
 
 if __name__ == "__main__":

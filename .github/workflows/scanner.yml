@@ -55,4 +55,7 @@ jobs:
 
       - name: Publish exported JSON to data branch
         if: ${{ !inputs.dry_run }}
-        run: bash scripts/publish_data_branch.sh "chore(data): update scanner results (${{ inputs.universe }})"
+        env:
+          SCAN_UNIVERSE: ${{ inputs.universe }}
+        run: |
+          bash scripts/publish_data_branch.sh "chore(data): update scanner results (${SCAN_UNIVERSE})"

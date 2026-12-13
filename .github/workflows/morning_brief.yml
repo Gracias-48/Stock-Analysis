@@ -52,4 +52,5 @@ jobs:
 
       - name: Publish exported JSON to data branch
         if: ${{ !inputs.dry_run }}
-        run: bash scripts/publish_data_branch.sh "chore(data): update morning brief"
+        run: |
+          bash scripts/publish_data_branch.sh "chore(data): update morning brief"
