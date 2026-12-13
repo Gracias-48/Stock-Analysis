@@ -329,15 +329,43 @@ TERMINAL_CSS = """
     border-radius: 7px !important;
   }
 
-  /* Sleek Tabs */
-  button[data-baseweb="tab"] {
-    font-size: 0.85rem !important;
+  /* Stockbit-style Pill Controls (hide radio circle dots on horizontal radios) */
+  div[role="radiogroup"][aria-orientation="horizontal"] {
+    gap: 0.35rem !important;
+  }
+  div[role="radiogroup"] > label {
+    padding: 0.24rem 0.68rem !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(148, 163, 184, 0.22) !important;
+    background: rgba(148, 163, 184, 0.06) !important;
+    margin-right: 0.2rem !important;
+    transition: all 0.12s ease-in-out;
+  }
+  div[role="radiogroup"] > label > div:first-child {
+    display: none !important;
+  }
+  div[role="radiogroup"] > label p {
+    font-size: 0.8rem !important;
     font-weight: 600 !important;
-    padding-top: 0.35rem !important;
-    padding-bottom: 0.45rem !important;
+  }
+  div[role="radiogroup"] > label:has(input:checked) {
+    border-color: #00ba88 !important;
+    background: rgba(0, 186, 136, 0.16) !important;
+    color: #00ba88 !important;
+  }
+  div[role="radiogroup"] > label:has(input:checked) p {
+    color: #00ba88 !important;
   }
 </style>
 """
+
+_HTTP_SESSION = requests.Session()
+_HTTP_SESSION.headers.update({
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    )
+})
 
 
 def _esc(val: Any) -> str:
@@ -415,27 +443,20 @@ def fetch_json_doc(relative_path: str, base_url: str, local_dir: str = "") -> di
     return None
 
 
-@st.cache_data(ttl=90, show_spinner=False)
+@st.cache_data(ttl=180, show_spinner=False)
 def fetch_yahoo_ohlcv(ticker: str, interval: str) -> list[dict[str, Any]]:
-    """Fetch delayed intraday/daily OHLCV bars from Yahoo Finance v8 chart API (90s cache)."""
+    """Fetch delayed intraday/daily OHLCV bars from Yahoo Finance v8 chart API (3-min cache, fast timeout)."""
     sym = str(ticker or "").strip().upper().removesuffix(".JK")
     if not sym:
         return []
     yf_interval, yf_range, _ = yahoo_chart_params_for_interval(interval)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-        )
-    }
     params = {"interval": yf_interval, "range": yf_range, "includePrePost": "false"}
-    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+    for host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
         try:
-            resp = requests.get(
+            resp = _HTTP_SESSION.get(
                 f"https://{host}/v8/finance/chart/{sym}.JK",
-                headers=headers,
                 params=params,
-                timeout=12,
+                timeout=4,
             )
             if resp.status_code == 200:
                 rows = parse_yahoo_chart_payload(resp.json(), interval=interval)
@@ -496,7 +517,37 @@ def _select_ticker(sym: str) -> None:
         st.query_params["ticker"] = clean
 
 
-def _get_ohlcv_for_interval(selected: str, candle_tf: str, doc: dict[str, Any] | None) -> tuple[pd.DataFrame, str]:
+def _on_top_search() -> None:
+    raw = str(st.session_state.get("top_ticker_search") or "").strip()
+    if raw:
+        _select_ticker(raw)
+    st.session_state["top_ticker_search"] = ""
+
+
+def _sync_tf_from(widget_key: str) -> None:
+    chosen = st.session_state.get(widget_key)
+    if chosen in INTERVAL_OPTIONS:
+        st.session_state["active_tf"] = chosen
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def _compute_cached_indicators_and_smc(
+    raw_records: list[dict[str, Any]],
+    pivot_span: int,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    df_ind = prepare_ohlcv_indicators(raw_records)
+    if not df_ind.empty:
+        df_ind = df_ind.tail(520).reset_index(drop=True)
+    smc = analyze_market_structure(df_ind, pivot_span=int(pivot_span))
+    return df_ind, smc
+
+
+def _get_ohlcv_and_smc(
+    selected: str,
+    candle_tf: str,
+    doc: dict[str, Any] | None,
+    pivot_span: int,
+) -> tuple[pd.DataFrame, dict[str, Any], str]:
     if candle_tf == "1D" and doc and doc.get("ohlcv_records"):
         raw_records = doc["ohlcv_records"]
         source_label = "Exported 1D snapshot (`data` branch)"
@@ -507,10 +558,8 @@ def _get_ohlcv_for_interval(selected: str, candle_tf: str, doc: dict[str, Any] |
             source_label = "Exported 1D snapshot (`data` branch)"
         else:
             source_label = f"Delayed Yahoo `{candle_tf}` (WIB)"
-    df_ind = prepare_ohlcv_indicators(raw_records)
-    if not df_ind.empty:
-        df_ind = df_ind.tail(520).reset_index(drop=True)
-    return df_ind, source_label
+    df_ind, smc = _compute_cached_indicators_and_smc(raw_records, int(pivot_span))
+    return df_ind, smc, source_label
 
 
 def _render_overview_area_chart(
@@ -1047,12 +1096,11 @@ def main() -> None:
     if "smc_pivot_span" not in st.session_state:
         st.session_state["smc_pivot_span"] = 4
 
-    df_active, source_label = _get_ohlcv_for_interval(selected, st.session_state["active_tf"], doc)
-    # Market Structure / SMC is strictly computed ONLY for AI-analyzed tickers (`doc is not None`)
-    smc_data = (
-        analyze_market_structure(df_active, pivot_span=int(st.session_state["smc_pivot_span"]))
-        if doc is not None
-        else None
+    df_active, smc_data, source_label = _get_ohlcv_and_smc(
+        selected=selected,
+        candle_tf=st.session_state["active_tf"],
+        doc=doc,
+        pivot_span=int(st.session_state["smc_pivot_span"]),
     )
 
     # --- Top Stockbit-Style Terminal Ribbon ---
@@ -1087,26 +1135,20 @@ def main() -> None:
         )
 
     with top_jump:
-        with st.form("jump_ticker_form", clear_on_submit=True, border=False):
-            j_in, j_btn = st.columns([3, 1], gap="small")
-            jump_val = j_in.text_input(
-                "Jump Ticker",
-                value="",
-                placeholder="Ticker, e.g. BBCA",
-                label_visibility="collapsed",
-            )
-            jump_submit = j_btn.form_submit_button("🔍", use_container_width=True)
-        if jump_submit and jump_val.strip():
-            clean_jump = jump_val.strip().upper().removesuffix(".JK")
-            if clean_jump != selected:
-                _select_ticker(clean_jump)
-                st.rerun()
+        st.text_input(
+            "Jump Ticker",
+            key="top_ticker_search",
+            placeholder="🔍 Search ticker (e.g. BBCA) ↵",
+            label_visibility="collapsed",
+            on_change=_on_top_search,
+        )
 
     with top_actions:
         a1, a2 = st.columns(2, gap="small")
         if a1.button("🔄 Sync", use_container_width=True, help="Refresh cached market & analysis JSON"):
             fetch_json_doc.clear()
             fetch_yahoo_ohlcv.clear()
+            _compute_cached_indicators_and_smc.clear()
             fetch_private_ledger.clear()
             st.rerun()
         if a2.button("Exit", use_container_width=True, help="Lock terminal"):
@@ -1249,23 +1291,28 @@ def main() -> None:
         tab_names = ["Overview", "Pro Chart", "AI Analysis", "Keystats & News", "Market Screener"] + (
             ["Paper Portfolio"] if show_paper else []
         )
-        tabs = st.tabs(tab_names)
+        active_tab = st.radio(
+            "Workspace Section",
+            options=tab_names,
+            horizontal=True,
+            key="workspace_section_tab",
+            label_visibility="collapsed",
+        )
 
         # --- TAB 1: OVERVIEW (Stockbit Gradient Mountain Chart + Keystats) ---
-        with tabs[0]:
+        if active_tab == "Overview":
             ov_c1, ov_c2 = st.columns([2.4, 2.6], gap="small")
             with ov_c1:
-                ov_tf = st.radio(
+                st.radio(
                     "Overview Timeframe",
                     options=list(INTERVAL_OPTIONS),
                     index=list(INTERVAL_OPTIONS).index(st.session_state["active_tf"]),
                     horizontal=True,
                     key="ov_tf_radio",
                     label_visibility="collapsed",
+                    on_change=_sync_tf_from,
+                    args=("ov_tf_radio",),
                 )
-                if ov_tf != st.session_state["active_tf"]:
-                    st.session_state["active_tf"] = ov_tf
-                    st.rerun()
             with ov_c2:
                 st.caption(f"{source_label} • Scroll wheel to zoom, drag to pan")
 
@@ -1284,33 +1331,28 @@ def main() -> None:
                 )
 
         # --- TAB 2: PRO CHART (Candlestick + Indicators + SMC OR TradingView Widget) ---
-        with tabs[1]:
-            if doc is not None:
-                pc1, pc2, pc3, pc4 = st.columns([2.2, 1.8, 0.9, 0.9], gap="small")
-            else:
-                pc1, pc2, pc3 = st.columns([2.4, 2.0, 1.0], gap="small")
-                pc4 = None
+        elif active_tab == "Pro Chart":
+            pc1, pc2, pc3, pc4 = st.columns([2.2, 1.8, 0.9, 0.9], gap="small")
 
             with pc1:
                 chart_engine = st.radio(
                     "Chart Engine",
-                    options=["Plotly + AI Levels", "TradingView (Drawing Tools)"],
+                    options=["Plotly + SMC Levels", "TradingView (Drawing Tools)"],
                     index=0,
                     horizontal=True,
                     label_visibility="collapsed",
                 )
             with pc2:
-                pro_tf = st.radio(
+                st.radio(
                     "Pro Timeframe",
                     options=list(INTERVAL_OPTIONS),
                     index=list(INTERVAL_OPTIONS).index(st.session_state["active_tf"]),
                     horizontal=True,
                     key="pro_tf_radio",
                     label_visibility="collapsed",
+                    on_change=_sync_tf_from,
+                    args=("pro_tf_radio",),
                 )
-                if pro_tf != st.session_state["active_tf"]:
-                    st.session_state["active_tf"] = pro_tf
-                    st.rerun()
             with pc3:
                 with st.popover("⚙️ Scale", use_container_width=True):
                     chart_height = st.slider("Chart Height (px)", min_value=480, max_value=1100, value=660, step=40)
@@ -1325,24 +1367,20 @@ def main() -> None:
                     tv_theme = st.radio("TradingView Theme", options=["Dark", "Light"], index=0, horizontal=True)
 
             smc_layers = {"swings": True, "breaks": True, "ob": True, "fvg": True}
-            if pc4 is not None:
-                with pc4:
-                    with st.popover("📐 SMC", use_container_width=True):
-                        smc_layers["swings"] = st.checkbox("Swings (HH/HL/LH/LL)", value=True)
-                        smc_layers["breaks"] = st.checkbox("BOS & CHoCH Breaks", value=True)
-                        smc_layers["ob"] = st.checkbox("Order Blocks (+OB/-OB)", value=True)
-                        smc_layers["fvg"] = st.checkbox("Fair Value Gaps (FVG)", value=True)
-                        new_span = st.slider("Pivot Lookback Bars", min_value=2, max_value=8, value=int(st.session_state["smc_pivot_span"]))
-                        if new_span != st.session_state["smc_pivot_span"]:
-                            st.session_state["smc_pivot_span"] = new_span
-                            st.rerun()
+            with pc4:
+                with st.popover("📐 SMC", use_container_width=True):
+                    smc_layers["swings"] = st.checkbox("Swings (HH/HL/LH/LL)", value=True)
+                    smc_layers["breaks"] = st.checkbox("BOS & CHoCH Breaks", value=True)
+                    smc_layers["ob"] = st.checkbox("Order Blocks (+OB/-OB)", value=True)
+                    smc_layers["fvg"] = st.checkbox("Fair Value Gaps (FVG)", value=True)
+                    st.slider(
+                        "Pivot Lookback Bars",
+                        min_value=2,
+                        max_value=8,
+                        key="smc_pivot_span",
+                    )
 
             if chart_engine.startswith("Plotly"):
-                if doc is None:
-                    st.caption(
-                        f"🔒 SMC Market Structure (HH/HL, BOS/CHoCH, Order Blocks, FVG) is enabled only on analyzed (`★`) tickers — "
-                        f"send `/analyze {selected}` in Telegram to unlock."
-                    )
                 _render_pro_candlestick_chart(
                     selected=selected,
                     df_plot=df_active,
@@ -1350,7 +1388,7 @@ def main() -> None:
                     chart_height=chart_height,
                     vertical_pad_pct=float(vertical_pad_pct),
                     level_specs=level_specs,
-                    smc_data=smc_data if doc is not None else None,
+                    smc_data=smc_data,
                     smc_layers=smc_layers,
                 )
             else:
@@ -1370,7 +1408,7 @@ def main() -> None:
                 components.html(tv_html, height=chart_height + 12, scrolling=False)
 
         # --- TAB 3: AI ANALYSIS & DEBATE ---
-        with tabs[2]:
+        elif active_tab == "AI Analysis":
             if doc:
                 if risk.get("reasons"):
                     st.warning("Risk Gatekeeper Block Reasons: " + " | ".join(str(r) for r in risk["reasons"]))
@@ -1415,7 +1453,7 @@ def main() -> None:
                 )
 
         # --- TAB 4: KEYSTATS & NEWS ---
-        with tabs[3]:
+        elif active_tab == "Keystats & News":
             st.markdown("##### Valuation, Technical & Liquidity Keystats")
             _render_keystats_html(build_keystats_pairs(tech, fund, vflow, plan, quote=scan_quote))
             st.markdown("##### Tagged Catalyst News")
@@ -1439,13 +1477,12 @@ def main() -> None:
                     st.json({"fundamentals": fund, "volume_flow": vflow, "trader_plan": plan, "portfolio_decision": dec})
 
         # --- TAB 5: MARKET SCREENER ---
-        with tabs[4]:
+        elif active_tab == "Market Screener":
             _render_screener_tab(index_doc, scanner_doc, brief_doc, watchlist_items)
 
         # --- TAB 6: CONDITIONAL PAPER PORTFOLIO ---
-        if show_paper and len(tabs) > 5:
-            with tabs[5]:
-                _render_paper_portfolio_tab(base_url, local_dir, scanner_doc)
+        elif show_paper and active_tab == "Paper Portfolio":
+            _render_paper_portfolio_tab(base_url, local_dir, scanner_doc)
 
     # ---------------- RIGHT RAIL: FLOW GAUGE, TIME MACHINE & ORDER SIZER ----------------
     with col_right:
@@ -1464,8 +1501,8 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        # 2. Market Structure (SMC) Summary Card — strictly on AI-analyzed (`★`) stocks
-        if doc is not None and smc_data and smc_data.get("available"):
+        # 2. Market Structure (SMC) Summary Card — active on all charts ($0 deterministic math)
+        if smc_data and smc_data.get("available"):
             bias = str(smc_data.get("trend_bias") or "neutral").upper()
             b_col_hex = "#00ba88" if bias == "BULLISH" else ("#f23645" if bias == "BEARISH" else "#94a3b8")
             lb = smc_data.get("last_break")

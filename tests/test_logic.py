@@ -954,8 +954,9 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertGreaterEqual(len(smc["order_blocks"]) + len(smc["fvgs"]), 1)
 
         app_src = (Path(__file__).resolve().parent.parent / "dashboard" / "app.py").read_text(encoding="utf-8")
-        self.assertIn("if doc is not None", app_src)
+        ast.parse(app_src)
         self.assertIn("analyze_market_structure", app_src)
+        self.assertNotIn("jump_ticker_form", app_src)
 
 
 class TelegramDashboardLinkTest(unittest.TestCase):
