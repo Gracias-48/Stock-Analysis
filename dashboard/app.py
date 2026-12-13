@@ -63,7 +63,7 @@ FOOTER_TEXT = (
 TERMINAL_CSS = """
 <style>
   .block-container {
-    padding-top: 0.85rem !important;
+    padding-top: 2.6rem !important;
     padding-bottom: 1.5rem !important;
     padding-left: 1.1rem !important;
     padding-right: 1.1rem !important;
@@ -72,6 +72,11 @@ TERMINAL_CSS = """
   header[data-testid="stHeader"] {
     height: 1.8rem !important;
     background: transparent !important;
+    pointer-events: none !important;
+  }
+  header[data-testid="stHeader"] button,
+  header[data-testid="stHeader"] a {
+    pointer-events: auto !important;
   }
   div[data-testid="stVerticalBlock"] > div {
     gap: 0.55rem;
@@ -1082,13 +1087,16 @@ def main() -> None:
         )
 
     with top_jump:
-        jump_val = st.text_input(
-            "Jump Ticker",
-            value="",
-            placeholder="🔍 Ticker (e.g. BBCA, ADRO)",
-            label_visibility="collapsed",
-        )
-        if jump_val.strip():
+        with st.form("jump_ticker_form", clear_on_submit=True, border=False):
+            j_in, j_btn = st.columns([3, 1], gap="small")
+            jump_val = j_in.text_input(
+                "Jump Ticker",
+                value="",
+                placeholder="Ticker, e.g. BBCA",
+                label_visibility="collapsed",
+            )
+            jump_submit = j_btn.form_submit_button("🔍", use_container_width=True)
+        if jump_submit and jump_val.strip():
             clean_jump = jump_val.strip().upper().removesuffix(".JK")
             if clean_jump != selected:
                 _select_ticker(clean_jump)
