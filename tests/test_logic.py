@@ -815,6 +815,69 @@ class DashboardLogicTest(unittest.TestCase):
         # Higher vertical padding widens the y-range so candles render shorter/more compact
         self.assertGreater(y_compressed[1] - y_compressed[0], y_tight[1] - y_tight[0])
 
+        x_cat, _ = dl.compute_initial_viewport(df_ind, timeframe="5m", vertical_pad_pct=8.0, use_category_index=True)
+        self.assertEqual(x_cat, [300 - 90 - 0.5, 299 + 2.5])
+
+    def test_intraday_yahoo_parser_4h_resampling_and_tradingview_widget(self) -> None:
+        self.assertEqual(dl.yahoo_chart_params_for_interval("5m"), ("5m", "5d", 90))
+        self.assertEqual(dl.yahoo_chart_params_for_interval("1H"), ("60m", "1mo", 90))
+        self.assertEqual(dl.yahoo_chart_params_for_interval("4H"), ("60m", "3mo", 90))
+        self.assertEqual(dl.yahoo_chart_params_for_interval("1D"), ("1d", "2y", 130))
+
+        # 2026-11-18 02:00 UTC = 09:00 WIB, 03:00 UTC = 10:00 WIB (Session 1)
+        # 2026-11-18 06:30 UTC = 13:30 WIB, 07:30 UTC = 14:30 WIB (Session 2)
+        from datetime import timezone as _tz
+        ts = [
+            int(datetime(2026, 11, 18, 2, 0, tzinfo=_tz.utc).timestamp()),
+            int(datetime(2026, 11, 18, 3, 0, tzinfo=_tz.utc).timestamp()),
+            int(datetime(2026, 11, 18, 6, 30, tzinfo=_tz.utc).timestamp()),
+            int(datetime(2026, 11, 18, 7, 30, tzinfo=_tz.utc).timestamp()),
+        ]
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": ts,
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [3000, 3020, 3050, 3080],
+                                    "high": [3030, 3060, 3090, 3120],
+                                    "low": [2990, 3010, 3040, 3070],
+                                    "close": [3020, 3050, 3080, 3110],
+                                    "volume": [100_000, 150_000, 200_000, 250_000],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        bars_1h = dl.parse_yahoo_chart_payload(payload, interval="1H")
+        self.assertEqual(len(bars_1h), 4)
+        self.assertEqual(bars_1h[0]["Date"], "2026-11-18 09:00")
+
+        bars_4h = dl.parse_yahoo_chart_payload(payload, interval="4H")
+        self.assertEqual(len(bars_4h), 2)
+        self.assertEqual(bars_4h[0]["Date"], "2026-11-18 09:00")
+        self.assertEqual(bars_4h[0]["Open"], 3000.0)
+        self.assertEqual(bars_4h[0]["High"], 3060.0)
+        self.assertEqual(bars_4h[0]["Low"], 2990.0)
+        self.assertEqual(bars_4h[0]["Close"], 3050.0)
+        self.assertEqual(bars_4h[0]["Volume"], 250_000.0)
+        self.assertEqual(bars_4h[1]["Date"], "2026-11-18 13:00")
+        self.assertEqual(bars_4h[1]["Close"], 3110.0)
+
+        df_intra = dl.prepare_ohlcv_indicators(bars_1h)
+        self.assertIn("BarLabel", df_intra.columns)
+        self.assertEqual(df_intra["BarLabel"].iloc[0], "2026-11-18 09:00")
+
+        tv_html = dl.build_tradingview_widget_html("bbri.jk\"<x>", interval="4H", height=720, theme="dark")
+        self.assertIn('"symbol": "IDX:BBRI"', tv_html)
+        self.assertIn('"interval": "240"', tv_html)
+        self.assertIn('"hide_side_toolbar": false', tv_html)
+        self.assertNotIn("<x>", tv_html)
+
 
 class TelegramDashboardLinkTest(unittest.TestCase):
     def test_reply_markup_helpers(self) -> None:

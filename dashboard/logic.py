@@ -7,7 +7,10 @@ using only the root runtime dependencies.
 from __future__ import annotations
 
 import hmac
+import json
 import math
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
@@ -16,6 +19,9 @@ import pandas as pd
 
 from idx_quant import RiskConfig, is_num, size_idx_position
 from paper_ledger import evaluate_ledger_status
+
+WIB = timezone(timedelta(hours=7), name="WIB")
+INTERVAL_OPTIONS: tuple[str, ...] = ("5m", "1H", "4H", "1D")
 
 
 def verify_password(input_pw: str | None, expected_pw: str | None) -> bool:
@@ -158,6 +164,14 @@ def prepare_ohlcv_indicators(ohlcv_records: list[dict[str, Any]] | None) -> pd.D
     if df.empty:
         return df
 
+    if pd.api.types.is_datetime64_any_dtype(df["Date"]):
+        has_time = bool(((df["Date"].dt.hour != 0) | (df["Date"].dt.minute != 0)).any())
+        fmt = "%Y-%m-%d %H:%M" if has_time else "%Y-%m-%d"
+        df["BarLabel"] = df["Date"].dt.strftime(fmt)
+        df = df.drop_duplicates(subset=["BarLabel"], keep="last").reset_index(drop=True)
+    else:
+        df["BarLabel"] = df["Date"].astype(str)
+
     close = df["Close"].astype(float)
     df["SMA20"] = close.rolling(20, min_periods=20).mean()
     df["SMA50"] = close.rolling(50, min_periods=50).mean()
@@ -281,12 +295,17 @@ def compute_initial_viewport(
     df: pd.DataFrame,
     timeframe: str = "6M",
     vertical_pad_pct: float = 8.0,
+    use_category_index: bool = False,
 ) -> tuple[list[Any] | None, list[float] | None]:
     """Compute TradingView-style initial (x_range, y_range) while keeping full history loaded."""
     if df is None or df.empty or "Date" not in df.columns or "Close" not in df.columns:
         return None, None
 
     tf_bars = {
+        "5M": 90,
+        "1H": 90,
+        "4H": 90,
+        "1D": 130,
         "1M": 22,
         "3M": 65,
         "6M": 130,
@@ -298,12 +317,17 @@ def compute_initial_viewport(
     if tail.empty:
         return None, None
 
-    x_start = tail["Date"].iloc[0]
-    x_end = tail["Date"].iloc[-1]
-    if pd.api.types.is_datetime64_any_dtype(df["Date"]):
-        x_range: list[Any] = [x_start, x_end + pd.Timedelta(days=3)]
+    if use_category_index:
+        start_idx = max(0, len(df) - len(tail))
+        end_idx = len(df) - 1
+        x_range: list[Any] = [start_idx - 0.5, end_idx + 2.5]
     else:
-        x_range = [x_start, x_end]
+        x_start = tail["Date"].iloc[0]
+        x_end = tail["Date"].iloc[-1]
+        if pd.api.types.is_datetime64_any_dtype(df["Date"]):
+            x_range = [x_start, x_end + pd.Timedelta(days=3)]
+        else:
+            x_range = [x_start, x_end]
 
     low_col = "Low" if "Low" in tail.columns and tail["Low"].notna().any() else "Close"
     high_col = "High" if "High" in tail.columns and tail["High"].notna().any() else "Close"
@@ -316,3 +340,161 @@ def compute_initial_viewport(
     pad = max(span * (max(0.0, float(vertical_pad_pct)) / 100.0), high_max * 0.01)
     y_range = [max(0.0, low_min - pad), high_max + pad]
     return x_range, y_range
+
+
+def yahoo_chart_params_for_interval(interval: str) -> tuple[str, str, int]:
+    """Return (yahoo_interval, yahoo_range, default_visible_bars) for 5m / 1H / 4H / 1D."""
+    key = str(interval or "1D").strip().upper()
+    mapping = {
+        "5M": ("5m", "5d", 90),
+        "1H": ("60m", "1mo", 90),
+        "4H": ("60m", "3mo", 90),
+        "1D": ("1d", "2y", 130),
+    }
+    return mapping.get(key, ("1d", "2y", 130))
+
+
+def resample_ohlcv_4h(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate 1H WIB bars into 4H IDX session candles (09:00-12:59 and 13:00-16:59 WIB)."""
+    if not records:
+        return []
+    df = pd.DataFrame(records).copy()
+    if df.empty or "Date" not in df.columns or "Close" not in df.columns:
+        return []
+
+    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+    for col in ("Open", "High", "Low", "Close", "Volume"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["Date", "Close"]).sort_values("Date")
+    if df.empty:
+        return []
+
+    for col in ("Open", "High", "Low"):
+        if col not in df.columns:
+            df[col] = df["Close"]
+        else:
+            df[col] = df[col].fillna(df["Close"])
+    if "Volume" not in df.columns:
+        df["Volume"] = 0.0
+    else:
+        df["Volume"] = df["Volume"].fillna(0.0)
+
+    agg = (
+        df.set_index("Date")
+        .resample("4h", origin="start_day", offset="1h")
+        .agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"})
+        .dropna(subset=["Close"])
+    )
+    out: list[dict[str, Any]] = []
+    for ts, row in agg.iterrows():
+        out.append({
+            "Date": ts.strftime("%Y-%m-%d %H:%M"),
+            "Open": float(row["Open"]),
+            "High": float(row["High"]),
+            "Low": float(row["Low"]),
+            "Close": float(row["Close"]),
+            "Volume": float(row["Volume"]),
+        })
+    return out
+
+
+def parse_yahoo_chart_payload(
+    payload: dict[str, Any] | None,
+    interval: str = "1D",
+) -> list[dict[str, Any]]:
+    """Parse Yahoo Finance v8 /v8/finance/chart JSON payload into WIB OHLCV records."""
+    if not isinstance(payload, dict):
+        return []
+    results = (payload.get("chart") or {}).get("result")
+    if not isinstance(results, list) or not results:
+        return []
+
+    res0 = results[0] if isinstance(results[0], dict) else {}
+    timestamps = res0.get("timestamp") or []
+    quotes = ((res0.get("indicators") or {}).get("quote") or [{}])
+    q0 = quotes[0] if (isinstance(quotes, list) and quotes and isinstance(quotes[0], dict)) else {}
+
+    opens = q0.get("open") or []
+    highs = q0.get("high") or []
+    lows = q0.get("low") or []
+    closes = q0.get("close") or []
+    volumes = q0.get("volume") or []
+
+    key = str(interval or "1D").strip().upper()
+    date_fmt = "%Y-%m-%d" if key == "1D" else "%Y-%m-%d %H:%M"
+
+    by_date: dict[str, dict[str, Any]] = {}
+    for idx, ts in enumerate(timestamps):
+        if ts is None or idx >= len(closes):
+            continue
+        c_raw = closes[idx]
+        if not is_num(c_raw) or float(c_raw) <= 0:
+            continue
+        c_val = float(c_raw)
+        o_val = float(opens[idx]) if idx < len(opens) and is_num(opens[idx]) and float(opens[idx]) > 0 else c_val
+        h_val = float(highs[idx]) if idx < len(highs) and is_num(highs[idx]) and float(highs[idx]) > 0 else max(o_val, c_val)
+        l_val = float(lows[idx]) if idx < len(lows) and is_num(lows[idx]) and float(lows[idx]) > 0 else min(o_val, c_val)
+        v_val = float(volumes[idx]) if idx < len(volumes) and is_num(volumes[idx]) and float(volumes[idx]) >= 0 else 0.0
+
+        dt_wib = datetime.fromtimestamp(int(ts), tz=WIB)
+        label = dt_wib.strftime(date_fmt)
+        by_date[label] = {
+            "Date": label,
+            "Open": o_val,
+            "High": h_val,
+            "Low": l_val,
+            "Close": c_val,
+            "Volume": v_val,
+        }
+
+    records = list(by_date.values())
+    if key == "4H":
+        return resample_ohlcv_4h(records)
+    return records
+
+
+def build_tradingview_widget_html(
+    ticker: str,
+    interval: str = "1D",
+    height: int = 700,
+    theme: str = "dark",
+) -> str:
+    """Build self-contained HTML for the official TradingView Advanced Chart widget (IDX:<TICKER>)."""
+    head = str(ticker or "").strip().upper().split(".")[0]
+    clean_ticker = re.sub(r"[^A-Z0-9]", "", head) or "BBRI"
+    tv_intervals = {
+        "5M": "5",
+        "1H": "60",
+        "4H": "240",
+        "1D": "D",
+    }
+    tv_int = tv_intervals.get(str(interval or "1D").strip().upper(), "D")
+    tv_theme = "light" if str(theme or "dark").strip().lower() == "light" else "dark"
+    safe_height = max(360, min(1400, int(height)))
+    container_id = f"tv_idx_{clean_ticker}_{tv_int}"
+
+    widget_cfg = {
+        "width": "100%",
+        "height": safe_height,
+        "symbol": f"IDX:{clean_ticker}",
+        "interval": tv_int,
+        "timezone": "Asia/Jakarta",
+        "theme": tv_theme,
+        "style": "1",
+        "locale": "en",
+        "enable_publishing": False,
+        "hide_side_toolbar": False,
+        "allow_symbol_change": True,
+        "save_image": True,
+        "studies": ["RSI@tv-basicstudies", "MACD@tv-basicstudies"],
+        "container_id": container_id,
+    }
+    cfg_json = json.dumps(widget_cfg)
+    return (
+        f'<div class="tradingview-widget-container" style="height:{safe_height}px;width:100%;">'
+        f'<div id="{container_id}" style="height:{safe_height}px;width:100%;"></div>'
+        f'<script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>'
+        f'<script type="text/javascript">new TradingView.widget({cfg_json});</script>'
+        f"</div>"
+    )
