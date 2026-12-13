@@ -698,6 +698,12 @@ class ExportStateTest(unittest.TestCase):
             self.assertEqual(idx["scanner_as_of"], "2026-11-18")
             self.assertEqual(idx["morning_brief_as_of"], "2026-11-18")
 
+    def test_load_repo_watchlist_object_format(self) -> None:
+        loaded = es._load_watchlist_safe(es.DEFAULT_WATCHLIST_PATH)
+        tickers = {row["ticker"] for row in loaded}
+        self.assertGreaterEqual(len(loaded), 6)
+        self.assertTrue({"BBRI", "ANTM", "TLKM"}.issubset(tickers))
+
 
 class DashboardLogicTest(unittest.TestCase):
     def test_password_gate_and_url_builder(self) -> None:
@@ -716,7 +722,7 @@ class DashboardLogicTest(unittest.TestCase):
     def test_watchlist_distances_and_indicators_and_lot_calc(self) -> None:
         wl = [
             {"ticker": "BBRI", "sector": "Perbankan", "buy_below": 3000, "sell_above": 3500, "stop_loss": 2800},
-            {"ticker": "ANTM", "sector": "Tambang", "buy_below": 1500, "sell_above": 2000, "stop_loss": 1400},
+            {"ticker": "ANTM", "sector": "Tambang", "buy_below": 0, "sell_above": 2000, "stop_loss": 1400},
             {"ticker": "TLKM", "sector": "Telko", "buy_below": 2500, "sell_above": 3000, "stop_loss": 2300},
         ]
         quotes = {
@@ -726,6 +732,7 @@ class DashboardLogicTest(unittest.TestCase):
         rows = dl.compute_watchlist_distances(wl, quotes=quotes, index_tickers=[{"ticker": "TLKM", "price": 3100.0}])
         by_t = {r["Ticker"]: r for r in rows}
         self.assertEqual(by_t["BBRI"]["Zone"], "IN BUY ZONE")
+        self.assertIsNone(by_t["ANTM"]["Buy Below"])
         self.assertEqual(by_t["ANTM"]["Zone"], "STOP BREACHED")
         self.assertEqual(by_t["TLKM"]["Zone"], "ABOVE TARGET")
 

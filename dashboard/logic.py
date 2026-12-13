@@ -66,9 +66,9 @@ def compute_watchlist_distances(
         price_raw = q.get("close") if is_num(q.get("close")) else idx_entry.get("price")
         price = float(price_raw) if is_num(price_raw) and float(price_raw) > 0 else None
 
-        buy_below = float(item["buy_below"]) if is_num(item.get("buy_below")) else None
-        sell_above = float(item["sell_above"]) if is_num(item.get("sell_above")) else None
-        stop_loss = float(item["stop_loss"]) if is_num(item.get("stop_loss")) else None
+        buy_below = float(item["buy_below"]) if is_num(item.get("buy_below")) and float(item["buy_below"]) > 0 else None
+        sell_above = float(item["sell_above"]) if is_num(item.get("sell_above")) and float(item["sell_above"]) > 0 else None
+        stop_loss = float(item["stop_loss"]) if is_num(item.get("stop_loss")) and float(item["stop_loss"]) > 0 else None
 
         pct_to_buy = (
             round((price - buy_below) / buy_below * 100.0, 2)

@@ -362,9 +362,10 @@ def _load_watchlist_safe(watchlist_path: Path) -> list[dict[str, Any]]:
         return []
     try:
         raw = json.loads(watchlist_path.read_text(encoding="utf-8"))
-        if isinstance(raw, list):
+        items = raw.get("stocks") if isinstance(raw, dict) else raw
+        if isinstance(items, list):
             out = []
-            for item in raw:
+            for item in items:
                 if isinstance(item, dict) and item.get("ticker"):
                     out.append({
                         "ticker": str(item["ticker"]).strip().upper().removesuffix(".JK"),
