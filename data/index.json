@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "kind": "index",
-  "exported_at": "2026-12-14T00:43:31.303848+07:00",
+  "exported_at": "2026-12-14T00:54:54.212209+07:00",
   "scanner_as_of": "2026-12-11",
   "morning_brief_as_of": null,
   "watchlist": [
@@ -87,6 +87,23 @@
     }
   ],
   "tickers": [
+    {
+      "ticker": "ACES",
+      "company_name": "PT Aspirasi Hidup Indonesia Tbk",
+      "sector": "Consumer Cyclical",
+      "as_of": "2026-12-11",
+      "exported_at": "2026-12-14T00:54:51.997891+07:00",
+      "price": 356.0,
+      "change_1d": 0.5649717514124294,
+      "rating": "HOLD",
+      "action": "Buy on Weakness",
+      "entry_range": "Rp 346 - Rp 354",
+      "target_price": 390.0,
+      "stop_loss": 334.0,
+      "risk_verdict": "PASS",
+      "p_target": 0.1331,
+      "latest_path": "analyses/ACES/latest.json"
+    },
     {
       "ticker": "JPFA",
       "company_name": "PT Japfa Comfeed Indonesia Tbk",
