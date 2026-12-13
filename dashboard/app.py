@@ -20,7 +20,6 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard.logic import (  # noqa: E402
     INTERVAL_OPTIONS,
-    build_autosave_plotly_html,
     build_raw_data_url,
     build_tradingview_widget_html,
     compute_initial_viewport,
@@ -396,7 +395,7 @@ def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, 
     with tb1:
         chart_engine = st.radio(
             "Chart Engine",
-            options=["Plotly (Auto-Save Drawings + AI Levels)", "TradingView Embed"],
+            options=["Plotly + AI Levels", "TradingView (Drawing Tools)"],
             index=0,
             horizontal=True,
         )
@@ -444,7 +443,7 @@ def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, 
             latest_candle_close = float(df_plot["Close"].iloc[-1])
             st.caption(
                 f"Source: {source_label} ({len(df_plot)} `{candle_tf}` bars) | "
-                "Drawings save automatically to your browser per ticker & timeframe — no Save button needed."
+                "Scroll wheel: zoom | Drag chart: pan | Drag right price axis up/down: stretch/compress candles | Double-click: reset."
             )
 
             x_vals = df_plot["BarLabel"]
@@ -527,27 +526,13 @@ def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, 
             fig.update_yaxes(side="right", fixedrange=True, row=2, col=1)
             fig.update_yaxes(side="right", fixedrange=True, row=3, col=1)
 
-            plotly_html = build_autosave_plotly_html(
-                fig_json=fig.to_json(),
-                bar_labels=df_plot["BarLabel"].astype(str).tolist(),
-                ticker=selected,
-                interval=candle_tf,
-                height=chart_height,
-            )
-            components.html(plotly_html, height=chart_height + 46, scrolling=False)
+            st.plotly_chart(fig, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
         else:
             st.warning(
                 f"No `{candle_tf}` candles returned for `{selected}.JK` right now. "
-                "Switch to **TradingView Embed** or try `1D`."
+                "Switch to **TradingView (Drawing Tools)** or try `1D`."
             )
     else:
-        st.info(
-            "TradingView's free embedded widget runs in a cross-origin `tradingview.com` iframe that disables "
-            "saving drawings inside external apps. For **automatic zero-click drawing persistence**, use "
-            "**Plotly (Auto-Save Drawings + AI Levels)**, or "
-            f"[open `IDX:{selected}` directly on TradingView.com ↗](https://www.tradingview.com/chart/?symbol=IDX%3A{selected}) "
-            "to auto-save in your TradingView account."
-        )
         valid_lvls = [f"**{lbl}:** Rp {float(v):,.0f}" for lbl, v, _, _ in level_specs if isinstance(v, (int, float)) and float(v) > 0]
         if valid_lvls:
             st.caption("Reference levels for manual TradingView drawing: " + "  |  ".join(valid_lvls))

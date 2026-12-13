@@ -878,23 +878,6 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertIn('"hide_side_toolbar": false', tv_html)
         self.assertNotIn("<x>", tv_html)
 
-    def test_autosave_plotly_drawing_wrapper(self) -> None:
-        self.assertEqual(dl.make_drawing_storage_key("bbri.jk", "5m"), "idx_drawings_v1_BBRI_5M")
-        html_out = dl.build_autosave_plotly_html(
-            fig_json='{"data": [], "layout": {"title": "</script>safe"}}',
-            bar_labels=["2026-11-18 09:00", "2026-11-18 09:05"],
-            ticker="BBRI.JK",
-            interval="5m",
-            height=720,
-        )
-        self.assertIn("idx_drawings_v1_BBRI_5M", html_out)
-        self.assertIn("window.localStorage.setItem", html_out)
-        self.assertIn("plotly_relayout", html_out)
-        self.assertIn('"drawline"', html_out)
-        self.assertIn('"drawrect"', html_out)
-        self.assertIn("__system__", html_out)
-        self.assertNotIn("</script>safe", html_out)
-
 
 class TelegramDashboardLinkTest(unittest.TestCase):
     def test_reply_markup_helpers(self) -> None:
