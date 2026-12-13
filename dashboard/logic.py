@@ -680,3 +680,256 @@ def build_keystats_pairs(
         ("20D Volume Ratio", _num(vol_r, "x")),
         ("Daily Turnover", f"Rp {float(turn_b):.2f}B" if is_num(turn_b) else (str(p.get("entry_range")) if p.get("entry_range") else "-")),
     ]
+
+
+def analyze_market_structure(
+    df: pd.DataFrame | None,
+    pivot_span: int = 3,
+    max_swings: int = 18,
+    max_breaks: int = 8,
+    max_zones: int = 4,
+) -> dict[str, Any]:
+    """Detect SMC swing pivots (H/L/HH/HL/LH/LL), BOS/CHoCH breaks, unmitigated OBs, and FVGs."""
+    empty_res: dict[str, Any] = {
+        "available": False,
+        "trend_bias": "neutral",
+        "swings": [],
+        "breaks": [],
+        "order_blocks": [],
+        "fvgs": [],
+        "last_break": None,
+        "protected_high": None,
+        "protected_low": None,
+    }
+    if df is None or df.empty or "Close" not in df.columns:
+        return empty_res
+
+    span = max(2, int(pivot_span))
+    n = len(df)
+    if n < (2 * span + 3):
+        return empty_res
+
+    closes = [float(x) for x in df["Close"].tolist()]
+    opens = [float(x) if pd.notna(x) else closes[i] for i, x in enumerate(df["Open"].tolist())] if "Open" in df.columns else list(closes)
+    highs = [float(x) if pd.notna(x) else max(opens[i], closes[i]) for i, x in enumerate(df["High"].tolist())] if "High" in df.columns else list(closes)
+    lows = [float(x) if pd.notna(x) else min(opens[i], closes[i]) for i, x in enumerate(df["Low"].tolist())] if "Low" in df.columns else list(closes)
+
+    if "BarLabel" in df.columns:
+        labels = [str(x) for x in df["BarLabel"].tolist()]
+    elif "Date" in df.columns:
+        labels = [str(x) for x in df["Date"].tolist()]
+    else:
+        labels = [str(i) for i in range(n)]
+
+    ranges = [max(highs[i] - lows[i], closes[i] * 0.002) for i in range(n)]
+    avg_range = max(sum(ranges) / float(n), max(closes[-1] * 0.002, 1.0))
+
+    swings: list[dict[str, Any]] = []
+    breaks: list[dict[str, Any]] = []
+    raw_obs: list[dict[str, Any]] = []
+
+    last_sh_price: float | None = None
+    last_sl_price: float | None = None
+    active_high: dict[str, Any] | None = None
+    active_low: dict[str, Any] | None = None
+    trend_bias = "neutral"
+
+    for t in range(2 * span, n):
+        p = t - span
+        h_p = highs[p]
+        is_sh = all(h_p >= highs[p - k] for k in range(1, span + 1)) and all(h_p > highs[p + k] for k in range(1, span + 1))
+        if is_sh:
+            tag = "H" if last_sh_price is None else ("HH" if h_p > last_sh_price else "LH")
+            last_sh_price = h_p
+            sh_obj = {
+                "index": p,
+                "bar_label": labels[p],
+                "kind": "high",
+                "tag": tag,
+                "price": h_p,
+                "broken": False,
+            }
+            swings.append(sh_obj)
+            active_high = sh_obj
+
+        l_p = lows[p]
+        is_sl = all(l_p <= lows[p - k] for k in range(1, span + 1)) and all(l_p < lows[p + k] for k in range(1, span + 1))
+        if is_sl:
+            tag = "L" if last_sl_price is None else ("HL" if l_p > last_sl_price else "LL")
+            last_sl_price = l_p
+            sl_obj = {
+                "index": p,
+                "bar_label": labels[p],
+                "kind": "low",
+                "tag": tag,
+                "price": l_p,
+                "broken": False,
+            }
+            swings.append(sl_obj)
+            active_low = sl_obj
+
+        # Bullish Break of Structure / Change of Character (body close above active Swing High)
+        if active_high is not None and not active_high["broken"] and closes[t] > active_high["price"]:
+            brk_type = "CHoCH" if trend_bias == "bearish" else "BOS"
+            active_high["broken"] = True
+            trend_bias = "bullish"
+            mid_idx = (int(active_high["index"]) + t) // 2
+            breaks.append({
+                "type": brk_type,
+                "direction": "bullish",
+                "label": f"{brk_type} ↑",
+                "price": float(active_high["price"]),
+                "from_index": int(active_high["index"]),
+                "from_label": str(active_high["bar_label"]),
+                "mid_index": mid_idx,
+                "mid_label": labels[mid_idx],
+                "to_index": t,
+                "to_label": labels[t],
+            })
+
+            leg_start = max(
+                0,
+                int(active_low["index"]) if (active_low is not None and int(active_low["index"]) < t) else int(active_high["index"]),
+            )
+            bear_cands = [k for k in range(leg_start, t) if closes[k] < opens[k]]
+            ob_idx = bear_cands[-1] if bear_cands else min(range(leg_start, t), key=lambda idx: lows[idx])
+            ob_bot = lows[ob_idx]
+            ob_top = min(highs[ob_idx], ob_bot + 2.5 * avg_range)
+            if ob_top <= ob_bot:
+                ob_top = ob_bot + max(avg_range * 0.25, 1.0)
+            raw_obs.append({
+                "kind": "bullish",
+                "label": "+OB",
+                "start_index": ob_idx,
+                "start_label": labels[ob_idx],
+                "break_index": t,
+                "bottom": round(ob_bot, 2),
+                "top": round(ob_top, 2),
+            })
+
+        # Bearish Break of Structure / Change of Character (body close below active Swing Low)
+        if active_low is not None and not active_low["broken"] and closes[t] < active_low["price"]:
+            brk_type = "CHoCH" if trend_bias == "bullish" else "BOS"
+            active_low["broken"] = True
+            trend_bias = "bearish"
+            mid_idx = (int(active_low["index"]) + t) // 2
+            breaks.append({
+                "type": brk_type,
+                "direction": "bearish",
+                "label": f"{brk_type} ↓",
+                "price": float(active_low["price"]),
+                "from_index": int(active_low["index"]),
+                "from_label": str(active_low["bar_label"]),
+                "mid_index": mid_idx,
+                "mid_label": labels[mid_idx],
+                "to_index": t,
+                "to_label": labels[t],
+            })
+
+            leg_start = max(
+                0,
+                int(active_high["index"]) if (active_high is not None and int(active_high["index"]) < t) else int(active_low["index"]),
+            )
+            bull_cands = [k for k in range(leg_start, t) if closes[k] > opens[k]]
+            ob_idx = bull_cands[-1] if bull_cands else max(range(leg_start, t), key=lambda idx: highs[idx])
+            ob_top = highs[ob_idx]
+            ob_bot = max(lows[ob_idx], ob_top - 2.5 * avg_range)
+            if ob_top <= ob_bot:
+                ob_bot = max(0.0, ob_top - max(avg_range * 0.25, 1.0))
+            raw_obs.append({
+                "kind": "bearish",
+                "label": "-OB",
+                "start_index": ob_idx,
+                "start_label": labels[ob_idx],
+                "break_index": t,
+                "bottom": round(ob_bot, 2),
+                "top": round(ob_top, 2),
+            })
+
+    # Filter unmitigated Order Blocks (not closed through after the break bar)
+    unmitigated_obs: list[dict[str, Any]] = []
+    seen_ob_keys: set[tuple[str, int]] = set()
+    for ob in raw_obs:
+        key = (str(ob["kind"]), int(ob["start_index"]))
+        if key in seen_ob_keys:
+            continue
+        b_idx = int(ob["break_index"])
+        if ob["kind"] == "bullish":
+            invalidated = any(closes[m] < float(ob["bottom"]) for m in range(b_idx + 1, n))
+        else:
+            invalidated = any(closes[m] > float(ob["top"]) for m in range(b_idx + 1, n))
+        if not invalidated:
+            seen_ob_keys.add(key)
+            unmitigated_obs.append({
+                "kind": ob["kind"],
+                "label": ob["label"],
+                "start_index": int(ob["start_index"]),
+                "start_label": ob["start_label"],
+                "end_index": n - 1,
+                "end_label": labels[n - 1],
+                "bottom": float(ob["bottom"]),
+                "top": float(ob["top"]),
+            })
+
+    # Detect unmitigated 3-candle Fair Value Gaps (FVG)
+    min_gap = 0.15 * avg_range
+    unmitigated_fvgs: list[dict[str, Any]] = []
+    for i in range(2, n):
+        # Bullish FVG: Low[i] > High[i - 2]
+        if lows[i] - highs[i - 2] >= min_gap:
+            bot = highs[i - 2]
+            top = lows[i]
+            filled = any(lows[m] <= bot for m in range(i + 1, n))
+            if not filled:
+                unmitigated_fvgs.append({
+                    "kind": "bullish",
+                    "label": "+FVG",
+                    "start_index": i - 2,
+                    "start_label": labels[i - 2],
+                    "end_index": n - 1,
+                    "end_label": labels[n - 1],
+                    "bottom": round(bot, 2),
+                    "top": round(top, 2),
+                })
+        # Bearish FVG: Low[i - 2] > High[i]
+        elif lows[i - 2] - highs[i] >= min_gap:
+            top = lows[i - 2]
+            bot = highs[i]
+            filled = any(highs[m] >= top for m in range(i + 1, n))
+            if not filled:
+                unmitigated_fvgs.append({
+                    "kind": "bearish",
+                    "label": "-FVG",
+                    "start_index": i - 2,
+                    "start_label": labels[i - 2],
+                    "end_index": n - 1,
+                    "end_label": labels[n - 1],
+                    "bottom": round(bot, 2),
+                    "top": round(top, 2),
+                })
+
+    clean_swings = [
+        {k: v for k, v in s.items() if k != "broken"}
+        for s in swings
+    ]
+    latest_high = next((s for s in reversed(clean_swings) if s["kind"] == "high"), None)
+    latest_low = next((s for s in reversed(clean_swings) if s["kind"] == "low"), None)
+
+    if trend_bias == "neutral" and clean_swings:
+        last_tag = clean_swings[-1]["tag"]
+        if last_tag in {"HH", "HL"}:
+            trend_bias = "bullish"
+        elif last_tag in {"LL", "LH"}:
+            trend_bias = "bearish"
+
+    return {
+        "available": bool(clean_swings or breaks or unmitigated_obs or unmitigated_fvgs),
+        "trend_bias": trend_bias,
+        "swings": clean_swings[-max(1, int(max_swings)):],
+        "breaks": breaks[-max(1, int(max_breaks)):],
+        "order_blocks": unmitigated_obs[-max(1, int(max_zones)):],
+        "fvgs": unmitigated_fvgs[-max(1, int(max_zones)):],
+        "last_break": breaks[-1] if breaks else None,
+        "protected_high": latest_high,
+        "protected_low": latest_low,
+    }

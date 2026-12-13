@@ -21,6 +21,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard.logic import (  # noqa: E402
     INTERVAL_OPTIONS,
+    analyze_market_structure,
     build_keystats_pairs,
     build_raw_data_url,
     build_tradingview_widget_html,
@@ -608,11 +609,14 @@ def _render_pro_candlestick_chart(
     chart_height: int,
     vertical_pad_pct: float,
     level_specs: list[tuple[str, Any, str, str]],
+    smc_data: dict[str, Any] | None = None,
+    smc_layers: dict[str, bool] | None = None,
 ) -> None:
     if df_plot.empty:
         st.warning(f"No `{candle_tf}` candles returned for `{selected}.JK`. Switch to TradingView or `1D`.")
         return
 
+    layers = smc_layers or {}
     x_vals = df_plot["BarLabel"]
     x_range, y_range = compute_initial_viewport(
         df_plot,
@@ -650,6 +654,130 @@ def _render_pro_candlestick_chart(
                 row=1,
                 col=1,
             )
+
+    # --- SMC Overlays (Strictly when smc_data is provided for AI-analyzed stocks) ---
+    if smc_data and smc_data.get("available"):
+        if layers.get("ob", True):
+            for ob in smc_data.get("order_blocks") or []:
+                is_bull = ob.get("kind") == "bullish"
+                fill_c = "rgba(0, 186, 136, 0.14)" if is_bull else "rgba(242, 54, 69, 0.14)"
+                line_c = "rgba(0, 186, 136, 0.52)" if is_bull else "rgba(242, 54, 69, 0.52)"
+                txt_c = "#00ba88" if is_bull else "#f23645"
+                fig.add_shape(
+                    type="rect",
+                    x0=ob["start_label"],
+                    x1=ob["end_label"],
+                    y0=ob["bottom"],
+                    y1=ob["top"],
+                    fillcolor=fill_c,
+                    line=dict(color=line_c, width=1),
+                    layer="below",
+                    row=1,
+                    col=1,
+                )
+                fig.add_annotation(
+                    x=ob["end_label"],
+                    y=(float(ob["bottom"]) + float(ob["top"])) / 2.0,
+                    text=f"<b>{ob['label']}</b>",
+                    showarrow=False,
+                    xanchor="right",
+                    font=dict(size=9.5, color=txt_c),
+                    row=1,
+                    col=1,
+                )
+
+        if layers.get("fvg", True):
+            for fvg in smc_data.get("fvgs") or []:
+                is_bull = fvg.get("kind") == "bullish"
+                fill_c = "rgba(56, 189, 248, 0.12)" if is_bull else "rgba(245, 158, 11, 0.12)"
+                line_c = "rgba(56, 189, 248, 0.45)" if is_bull else "rgba(245, 158, 11, 0.45)"
+                txt_c = "#38bdf8" if is_bull else "#f59e0b"
+                fig.add_shape(
+                    type="rect",
+                    x0=fvg["start_label"],
+                    x1=fvg["end_label"],
+                    y0=fvg["bottom"],
+                    y1=fvg["top"],
+                    fillcolor=fill_c,
+                    line=dict(color=line_c, width=1, dash="dot"),
+                    layer="below",
+                    row=1,
+                    col=1,
+                )
+                fig.add_annotation(
+                    x=fvg["end_label"],
+                    y=(float(fvg["bottom"]) + float(fvg["top"])) / 2.0,
+                    text=f"{fvg['label']}",
+                    showarrow=False,
+                    xanchor="right",
+                    font=dict(size=9, color=txt_c),
+                    row=1,
+                    col=1,
+                )
+
+        if layers.get("breaks", True):
+            for brk in smc_data.get("breaks") or []:
+                is_bull = brk.get("direction") == "bullish"
+                col = "#00ba88" if is_bull else "#f23645"
+                is_choch = brk.get("type") == "CHoCH"
+                fig.add_shape(
+                    type="line",
+                    x0=brk["from_label"],
+                    x1=brk["to_label"],
+                    y0=brk["price"],
+                    y1=brk["price"],
+                    line=dict(color=col, width=1.8 if is_choch else 1.3, dash="solid" if is_choch else "dot"),
+                    row=1,
+                    col=1,
+                )
+                fig.add_annotation(
+                    x=brk["mid_label"],
+                    y=brk["price"],
+                    text=f"<b>{brk['label']}</b>",
+                    showarrow=False,
+                    yshift=8 if is_bull else -8,
+                    font=dict(size=9.5, color=col),
+                    row=1,
+                    col=1,
+                )
+
+        if layers.get("swings", True):
+            high_sw = [s for s in (smc_data.get("swings") or []) if s.get("kind") == "high"]
+            low_sw = [s for s in (smc_data.get("swings") or []) if s.get("kind") == "low"]
+            if high_sw:
+                h_cols = ["#00ba88" if s["tag"] == "HH" else ("#f23645" if s["tag"] == "LH" else "#94a3b8") for s in high_sw]
+                fig.add_trace(
+                    go.Scatter(
+                        x=[s["bar_label"] for s in high_sw],
+                        y=[s["price"] for s in high_sw],
+                        mode="markers+text",
+                        text=[s["tag"] for s in high_sw],
+                        textposition="top center",
+                        textfont=dict(size=10, color=h_cols),
+                        marker=dict(symbol="triangle-down", size=6, color=h_cols),
+                        name="Swing Highs",
+                        hovertemplate="<b>%{text}</b><br>%{x}<br>Rp %{y:,.0f}<extra></extra>",
+                    ),
+                    row=1,
+                    col=1,
+                )
+            if low_sw:
+                l_cols = ["#00ba88" if s["tag"] == "HL" else ("#f23645" if s["tag"] == "LL" else "#94a3b8") for s in low_sw]
+                fig.add_trace(
+                    go.Scatter(
+                        x=[s["bar_label"] for s in low_sw],
+                        y=[s["price"] for s in low_sw],
+                        mode="markers+text",
+                        text=[s["tag"] for s in low_sw],
+                        textposition="bottom center",
+                        textfont=dict(size=10, color=l_cols),
+                        marker=dict(symbol="triangle-up", size=6, color=l_cols),
+                        name="Swing Lows",
+                        hovertemplate="<b>%{text}</b><br>%{x}<br>Rp %{y:,.0f}<extra></extra>",
+                    ),
+                    row=1,
+                    col=1,
+                )
 
     for label, lvl, color, dash in level_specs:
         if isinstance(lvl, (int, float)) and float(lvl) > 0:
@@ -909,6 +1037,19 @@ def main() -> None:
     rating = str(dec.get("rating") or "").upper()
     verdict = str(risk.get("verdict") or "").upper()
 
+    if "active_tf" not in st.session_state:
+        st.session_state["active_tf"] = "1D"
+    if "smc_pivot_span" not in st.session_state:
+        st.session_state["smc_pivot_span"] = 4
+
+    df_active, source_label = _get_ohlcv_for_interval(selected, st.session_state["active_tf"], doc)
+    # Market Structure / SMC is strictly computed ONLY for AI-analyzed tickers (`doc is not None`)
+    smc_data = (
+        analyze_market_structure(df_active, pivot_span=int(st.session_state["smc_pivot_span"]))
+        if doc is not None
+        else None
+    )
+
     # --- Top Stockbit-Style Terminal Ribbon ---
     top_left, top_jump, top_actions = st.columns([4.4, 1.3, 1.1], gap="small")
     with top_left:
@@ -919,6 +1060,12 @@ def main() -> None:
         if verdict in {"PASS", "BLOCK"}:
             v_cls = "sb-tag-green" if verdict == "PASS" else "sb-tag-red"
             pills.append(f'<span class="sb-tag {v_cls}">Risk Gate: {_esc(verdict)}</span>')
+        if smc_data and smc_data.get("available"):
+            bias_up = str(smc_data.get("trend_bias") or "neutral").upper()
+            last_brk = smc_data.get("last_break")
+            brk_suffix = f" · {last_brk['label']}" if isinstance(last_brk, dict) and last_brk.get("label") else ""
+            s_cls = "sb-tag-green" if bias_up == "BULLISH" else ("sb-tag-red" if bias_up == "BEARISH" else "sb-tag-blue")
+            pills.append(f'<span class="sb-tag {s_cls}">SMC: {_esc(bias_up + brk_suffix)}</span>')
         for s_tag in (hit_entry or {}).get("setups") or []:
             pills.append(f'<span class="sb-tag sb-tag-blue">{_esc(s_tag)}</span>')
         if selected in wl_by_ticker:
@@ -1025,10 +1172,6 @@ def main() -> None:
 
     # ---------------- CENTER WORKSPACE: HERO + TABS ----------------
     with col_center:
-        if "active_tf" not in st.session_state:
-            st.session_state["active_tf"] = "1D"
-
-        df_active, source_label = _get_ohlcv_for_interval(selected, st.session_state["active_tf"], doc)
         latest_candle_close = float(df_active["Close"].iloc[-1]) if not df_active.empty else None
 
         spot_price = (
@@ -1132,9 +1275,14 @@ def main() -> None:
                     "fundamental valuation normalized for USD/IDR, and 10,000x Time Machine probabilities."
                 )
 
-        # --- TAB 2: PRO CHART (Candlestick + Indicators OR TradingView Widget) ---
+        # --- TAB 2: PRO CHART (Candlestick + Indicators + SMC OR TradingView Widget) ---
         with tabs[1]:
-            pc1, pc2, pc3 = st.columns([2.4, 2.0, 1.0], gap="small")
+            if doc is not None:
+                pc1, pc2, pc3, pc4 = st.columns([2.2, 1.8, 0.9, 0.9], gap="small")
+            else:
+                pc1, pc2, pc3 = st.columns([2.4, 2.0, 1.0], gap="small")
+                pc4 = None
+
             with pc1:
                 chart_engine = st.radio(
                     "Chart Engine",
@@ -1168,7 +1316,25 @@ def main() -> None:
                     )
                     tv_theme = st.radio("TradingView Theme", options=["Dark", "Light"], index=0, horizontal=True)
 
+            smc_layers = {"swings": True, "breaks": True, "ob": True, "fvg": True}
+            if pc4 is not None:
+                with pc4:
+                    with st.popover("📐 SMC", use_container_width=True):
+                        smc_layers["swings"] = st.checkbox("Swings (HH/HL/LH/LL)", value=True)
+                        smc_layers["breaks"] = st.checkbox("BOS & CHoCH Breaks", value=True)
+                        smc_layers["ob"] = st.checkbox("Order Blocks (+OB/-OB)", value=True)
+                        smc_layers["fvg"] = st.checkbox("Fair Value Gaps (FVG)", value=True)
+                        new_span = st.slider("Pivot Lookback Bars", min_value=2, max_value=8, value=int(st.session_state["smc_pivot_span"]))
+                        if new_span != st.session_state["smc_pivot_span"]:
+                            st.session_state["smc_pivot_span"] = new_span
+                            st.rerun()
+
             if chart_engine.startswith("Plotly"):
+                if doc is None:
+                    st.caption(
+                        f"🔒 SMC Market Structure (HH/HL, BOS/CHoCH, Order Blocks, FVG) is enabled only on analyzed (`★`) tickers — "
+                        f"send `/analyze {selected}` in Telegram to unlock."
+                    )
                 _render_pro_candlestick_chart(
                     selected=selected,
                     df_plot=df_active,
@@ -1176,6 +1342,8 @@ def main() -> None:
                     chart_height=chart_height,
                     vertical_pad_pct=float(vertical_pad_pct),
                     level_specs=level_specs,
+                    smc_data=smc_data if doc is not None else None,
+                    smc_layers=smc_layers,
                 )
             else:
                 valid_lvls = [
@@ -1288,7 +1456,38 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        # 2. Swing Time Machine Probability Card
+        # 2. Market Structure (SMC) Summary Card — strictly on AI-analyzed (`★`) stocks
+        if doc is not None and smc_data and smc_data.get("available"):
+            bias = str(smc_data.get("trend_bias") or "neutral").upper()
+            b_col_hex = "#00ba88" if bias == "BULLISH" else ("#f23645" if bias == "BEARISH" else "#94a3b8")
+            lb = smc_data.get("last_break")
+            lb_txt = f"{lb['label']} @ {lb['price']:,.0f}" if isinstance(lb, dict) else "No break yet"
+            ph = smc_data.get("protected_high")
+            pl_sw = smc_data.get("protected_low")
+            ph_txt = f"{ph['price']:,.0f} ({ph['tag']})" if isinstance(ph, dict) else "-"
+            pl_txt = f"{pl_sw['price']:,.0f} ({pl_sw['tag']})" if isinstance(pl_sw, dict) else "-"
+            obs = smc_data.get("order_blocks") or []
+            fvgs = smc_data.get("fvgs") or []
+            near_ob = f"{obs[-1]['label']} {obs[-1]['bottom']:,.0f}–{obs[-1]['top']:,.0f}" if obs else "None"
+            near_fvg = f"{fvgs[-1]['label']} {fvgs[-1]['bottom']:,.0f}–{fvgs[-1]['top']:,.0f}" if fvgs else "None"
+            st.markdown(
+                f'<div class="sb-panel" style="font-variant-numeric:tabular-nums;">'
+                f'  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem;">'
+                f'    <span style="font-weight:700;font-size:0.88rem;">Market Structure ({_esc(st.session_state["active_tf"])})</span>'
+                f'    <span style="font-size:0.76rem;font-weight:800;color:{b_col_hex};">{_esc(bias)}</span>'
+                f'  </div>'
+                f'  <div style="font-size:0.78rem;line-height:1.6;">'
+                f'    <div style="display:flex;justify-content:space-between;"><span style="opacity:0.68;">Last Break:</span><b>{_esc(lb_txt)}</b></div>'
+                f'    <div style="display:flex;justify-content:space-between;"><span style="opacity:0.68;">Swing High:</span><b>{_esc(ph_txt)}</b></div>'
+                f'    <div style="display:flex;justify-content:space-between;"><span style="opacity:0.68;">Swing Low:</span><b>{_esc(pl_txt)}</b></div>'
+                f'    <div style="display:flex;justify-content:space-between;"><span style="opacity:0.68;">Active OB:</span><b>{_esc(near_ob)}</b></div>'
+                f'    <div style="display:flex;justify-content:space-between;"><span style="opacity:0.68;">Active FVG:</span><b>{_esc(near_fvg)}</b></div>'
+                f'  </div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+        # 3. Swing Time Machine Probability Card
         if doc and tm.get("available"):
             p_win = round(float(tm.get("p_target", 0)) * 100.0, 1)
             p_loss = round(float(tm.get("p_stop", 0)) * 100.0, 1)

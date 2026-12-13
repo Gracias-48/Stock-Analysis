@@ -910,6 +910,53 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertEqual(ks["P/E Ratio (TTM)"], "8.40x")
         self.assertEqual(ks["SMA 20"], "Rp 3,050")
 
+    def test_analyze_market_structure_swings_bos_choch_ob_fvg(self) -> None:
+        # Synthetic bullish staircase (H -> L -> BOS -> HH -> HL -> BOS with +FVG/+OB) then Bearish CHoCH
+        prices = [
+            1000, 1020, 1050, 1030, 1010,  # H at idx 2 (1050)
+            990, 970, 990, 1010,           # L at idx 6 (970)
+            1070, 1120, 1160, 1130, 1100,  # Bullish BOS above 1050 + HH at idx 11 (1160)
+            1060, 1040, 1065, 1090,        # HL at idx 15 (1040 > 970)
+            1180, 1250, 1300, 1270, 1250,  # Second Bullish BOS above 1160 + gap (+FVG)
+            1150, 1080, 1010, 1005,        # Sharp breakdown below HL (1040) -> Bearish CHoCH
+        ]
+        dates = pd.date_range("2026-09-01", periods=len(prices), freq="B")
+        records = []
+        for idx, (dt, cl) in enumerate(zip(dates, prices)):
+            prev_c = prices[idx - 1] if idx > 0 else cl - 5
+            op = prev_c
+            # Leave clean 3-candle displacement gap around idx 18..20 for +FVG
+            if idx == 18:
+                hi, lo = cl + 4, op - 4
+            elif idx == 20:
+                hi, lo = cl + 8, cl - 15  # Low(20)=1285 > High(18)=1184 -> +FVG
+            else:
+                hi = max(op, cl) + 8
+                lo = min(op, cl) - 8
+            records.append({"Date": dt.strftime("%Y-%m-%d"), "Open": float(op), "High": float(hi), "Low": float(lo), "Close": float(cl), "Volume": 1_000_000})
+
+        df_ind = dl.prepare_ohlcv_indicators(records)
+        smc = dl.analyze_market_structure(df_ind, pivot_span=2)
+        self.assertTrue(smc["available"])
+
+        tags = [s["tag"] for s in smc["swings"]]
+        self.assertIn("H", tags)
+        self.assertIn("L", tags)
+        self.assertIn("HH", tags)
+        self.assertIn("HL", tags)
+
+        brk_types = [(b["type"], b["direction"]) for b in smc["breaks"]]
+        self.assertIn(("BOS", "bullish"), brk_types)
+        self.assertIn(("CHoCH", "bearish"), brk_types)
+        self.assertEqual(smc["trend_bias"], "bearish")
+
+        # Bearish OB before the CHoCH drop and earlier unmitigated +FVG / -FVG
+        self.assertGreaterEqual(len(smc["order_blocks"]) + len(smc["fvgs"]), 1)
+
+        app_src = (Path(__file__).resolve().parent.parent / "dashboard" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("if doc is not None", app_src)
+        self.assertIn("analyze_market_structure", app_src)
+
 
 class TelegramDashboardLinkTest(unittest.TestCase):
     def test_reply_markup_helpers(self) -> None:
