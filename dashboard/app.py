@@ -19,6 +19,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard.logic import (  # noqa: E402
     build_raw_data_url,
+    compute_initial_viewport,
     compute_lot_calculator,
     compute_paper_metrics,
     compute_watchlist_distances,
@@ -28,6 +29,13 @@ from dashboard.logic import (  # noqa: E402
     verify_password,
 )
 from paper_ledger import load_ledger  # noqa: E402
+
+TRADINGVIEW_CHART_CONFIG = {
+    "scrollZoom": True,
+    "displaylogo": False,
+    "doubleClick": "reset",
+    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+}
 
 st.set_page_config(
     page_title="IDX Stock Intelligence",
@@ -300,11 +308,29 @@ def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, 
     if risk.get("warnings"):
         st.info("Warnings: " + " | ".join(str(w) for w in risk["warnings"]))
 
-    # --- 3-Pane Candlestick + RSI + MACD Chart ---
+    # --- 3-Pane TradingView-Style Candlestick + RSI + MACD Chart ---
     df_ind = prepare_ohlcv_indicators(doc.get("ohlcv_records") or [])
     if not df_ind.empty:
-        lookback_bars = st.slider("Chart Lookback (Trading Days)", min_value=45, max_value=min(520, len(df_ind)), value=min(160, len(df_ind)))
-        df_plot = df_ind.tail(lookback_bars)
+        df_plot = df_ind.tail(520)
+        tb1, tb2, tb3 = st.columns([2, 1.5, 1.5], gap="medium")
+        with tb1:
+            timeframe = st.radio("Timeframe", options=["1M", "3M", "6M", "1Y", "All"], index=2, horizontal=True)
+        with tb2:
+            chart_height = st.slider("Chart Height (px)", min_value=480, max_value=1100, value=720, step=40)
+        with tb3:
+            vertical_pad_pct = st.slider(
+                "Candle Height Scale (Y-Pad %)",
+                min_value=2,
+                max_value=45,
+                value=8,
+                step=1,
+                help="Smaller % = taller/stretched candles; larger % = shorter/compressed candles.",
+            )
+        st.caption(
+            "Mouse wheel: zoom in/out | Drag chart: pan | Drag right price axis up/down: stretch/compress candles | Double-click: reset."
+        )
+
+        x_range, y_range = compute_initial_viewport(df_plot, timeframe=timeframe, vertical_pad_pct=float(vertical_pad_pct))
         fig = make_subplots(
             rows=3,
             cols=1,
@@ -354,9 +380,31 @@ def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, 
             fig.add_trace(go.Scatter(x=df_plot["Date"], y=df_plot["MACD_line"], name="MACD", line=dict(color="#3b82f6", width=1.4)), row=3, col=1)
             fig.add_trace(go.Scatter(x=df_plot["Date"], y=df_plot["MACD_signal"], name="Signal", line=dict(color="#f97316", width=1.4)), row=3, col=1)
 
-        fig.update_layout(xaxis_rangeslider_visible=False)
-        _apply_transparent_theme(fig, height=700)
-        st.plotly_chart(fig, use_container_width=True)
+        _apply_transparent_theme(fig, height=chart_height)
+        fig.update_layout(
+            xaxis_rangeslider_visible=False,
+            dragmode="pan",
+            spikedistance=-1,
+        )
+        fig.update_xaxes(
+            showspikes=True,
+            spikemode="across",
+            spikesnap="cursor",
+            spikedash="dot",
+            spikethickness=1,
+            spikecolor="rgba(148,163,184,0.65)",
+        )
+        if pd.api.types.is_datetime64_any_dtype(df_plot["Date"]):
+            fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
+        if x_range is not None:
+            fig.update_xaxes(range=x_range)
+
+        # Put price & indicator axes on the right like TradingView; allow dragging price axis vertically
+        fig.update_yaxes(side="right", fixedrange=False, range=y_range, row=1, col=1)
+        fig.update_yaxes(side="right", fixedrange=True, row=2, col=1)
+        fig.update_yaxes(side="right", fixedrange=True, row=3, col=1)
+
+        st.plotly_chart(fig, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
     else:
         st.info("OHLCV history not found in this JSON snapshot.")
 
@@ -484,9 +532,9 @@ def _render_paper_ledger(base_url: str, local_dir: str) -> None:
                 name="Equity",
             )
         )
-        fig_eq.update_layout(title="Equity Curve (Realized + Mark-to-Market)")
+        fig_eq.update_layout(title="Equity Curve (Realized + Mark-to-Market)", dragmode="pan")
         _apply_transparent_theme(fig_eq, height=340)
-        st.plotly_chart(fig_eq, use_container_width=True)
+        st.plotly_chart(fig_eq, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
 
     c_open, c_hist = st.columns(2, gap="large")
     with c_open:

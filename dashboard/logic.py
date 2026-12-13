@@ -275,3 +275,44 @@ def compute_paper_metrics(
         "equity_curve": equity_curve,
         "r_multiples": r_multiples,
     }
+
+
+def compute_initial_viewport(
+    df: pd.DataFrame,
+    timeframe: str = "6M",
+    vertical_pad_pct: float = 8.0,
+) -> tuple[list[Any] | None, list[float] | None]:
+    """Compute TradingView-style initial (x_range, y_range) while keeping full history loaded."""
+    if df is None or df.empty or "Date" not in df.columns or "Close" not in df.columns:
+        return None, None
+
+    tf_bars = {
+        "1M": 22,
+        "3M": 65,
+        "6M": 130,
+        "1Y": 252,
+        "ALL": len(df),
+    }
+    n_bars = tf_bars.get(str(timeframe).strip().upper(), 130)
+    tail = df.tail(max(1, min(n_bars, len(df))))
+    if tail.empty:
+        return None, None
+
+    x_start = tail["Date"].iloc[0]
+    x_end = tail["Date"].iloc[-1]
+    if pd.api.types.is_datetime64_any_dtype(df["Date"]):
+        x_range: list[Any] = [x_start, x_end + pd.Timedelta(days=3)]
+    else:
+        x_range = [x_start, x_end]
+
+    low_col = "Low" if "Low" in tail.columns and tail["Low"].notna().any() else "Close"
+    high_col = "High" if "High" in tail.columns and tail["High"].notna().any() else "Close"
+    low_min = float(tail[low_col].min())
+    high_max = float(tail[high_col].max())
+    if not (math.isfinite(low_min) and math.isfinite(high_max)):
+        return x_range, None
+
+    span = max(0.0, high_max - low_min)
+    pad = max(span * (max(0.0, float(vertical_pad_pct)) / 100.0), high_max * 0.01)
+    y_range = [max(0.0, low_min - pad), high_max + pad]
+    return x_range, y_range

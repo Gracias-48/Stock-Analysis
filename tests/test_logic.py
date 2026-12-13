@@ -782,7 +782,38 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertEqual(len(metrics["equity_curve"]), 2)
 
         app_path = Path(__file__).resolve().parent.parent / "dashboard" / "app.py"
-        ast.parse(app_path.read_text(encoding="utf-8"))
+        app_src = app_path.read_text(encoding="utf-8")
+        ast.parse(app_src)
+        self.assertIn('"scrollZoom": True', app_src)
+        self.assertIn('dragmode="pan"', app_src)
+
+    def test_compute_initial_viewport_scaling_and_timeframe(self) -> None:
+        dates = pd.date_range("2025-01-01", periods=300, freq="B")
+        ohlcv = [
+            {
+                "Date": d.strftime("%Y-%m-%d"),
+                "Open": 1000.0 + i,
+                "High": 1020.0 + i,
+                "Low": 980.0 + i,
+                "Close": 1010.0 + i,
+                "Volume": 1_000_000,
+            }
+            for i, d in enumerate(dates)
+        ]
+        df_ind = dl.prepare_ohlcv_indicators(ohlcv)
+        x_1m, y_tight = dl.compute_initial_viewport(df_ind, timeframe="1M", vertical_pad_pct=5.0)
+        x_all, y_wide = dl.compute_initial_viewport(df_ind, timeframe="All", vertical_pad_pct=35.0)
+        _, y_compressed = dl.compute_initial_viewport(df_ind, timeframe="1M", vertical_pad_pct=35.0)
+
+        self.assertIsNotNone(x_1m)
+        self.assertIsNotNone(x_all)
+        self.assertGreater(x_1m[0], x_all[0])
+        self.assertEqual(x_1m[1], x_all[1])
+        self.assertIsNotNone(y_tight)
+        self.assertIsNotNone(y_wide)
+        self.assertIsNotNone(y_compressed)
+        # Higher vertical padding widens the y-range so candles render shorter/more compact
+        self.assertGreater(y_compressed[1] - y_compressed[0], y_tight[1] - y_tight[0])
 
 
 class TelegramDashboardLinkTest(unittest.TestCase):
