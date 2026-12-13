@@ -1,7 +1,8 @@
-"""Read-only Streamlit MVP Dashboard for IDX Stock Intelligence."""
+"""Stockbit-inspired 3-column trading terminal UI for IDX Stock Intelligence."""
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 from pathlib import Path
@@ -20,8 +21,11 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard.logic import (  # noqa: E402
     INTERVAL_OPTIONS,
+    build_keystats_pairs,
     build_raw_data_url,
     build_tradingview_widget_html,
+    build_watchlist_rail_items,
+    compute_flow_meter_score,
     compute_initial_viewport,
     compute_lot_calculator,
     compute_paper_metrics,
@@ -36,6 +40,13 @@ from dashboard.logic import (  # noqa: E402
 from export_state import _load_watchlist_safe  # noqa: E402
 from paper_ledger import load_ledger  # noqa: E402
 
+st.set_page_config(
+    page_title="IDX Stock Intelligence Terminal",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
 TRADINGVIEW_CHART_CONFIG = {
     "scrollZoom": True,
     "displaylogo": False,
@@ -43,17 +54,288 @@ TRADINGVIEW_CHART_CONFIG = {
     "modeBarButtonsToRemove": ["lasso2d", "select2d"],
 }
 
-st.set_page_config(
-    page_title="IDX Stock Intelligence",
-    page_icon="📈",
-    layout="wide",
-    initial_sidebar_state="auto",
-)
-
 FOOTER_TEXT = (
     "Not financial advice. Market data comes from unofficial, delayed Yahoo Finance feeds — "
-    "always verify live bid/offer quotes with your broker before placing orders."
+    "always verify live bid/offer quotes with your licensed IDX broker before placing orders."
 )
+
+TERMINAL_CSS = """
+<style>
+  .block-container {
+    padding-top: 0.85rem !important;
+    padding-bottom: 1.5rem !important;
+    padding-left: 1.1rem !important;
+    padding-right: 1.1rem !important;
+    max-width: 100% !important;
+  }
+  header[data-testid="stHeader"] {
+    height: 1.8rem !important;
+    background: transparent !important;
+  }
+  div[data-testid="stVerticalBlock"] > div {
+    gap: 0.55rem;
+  }
+
+  /* Terminal Surface Cards */
+  .sb-panel {
+    background: var(--secondary-background-color, rgba(19, 23, 34, 0.85));
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 10px;
+    padding: 0.75rem 0.9rem;
+    margin-bottom: 0.55rem;
+  }
+  .sb-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    background: var(--secondary-background-color, rgba(19, 23, 34, 0.92));
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 10px;
+    padding: 0.55rem 0.9rem;
+    margin-bottom: 0.35rem;
+  }
+  .sb-brand {
+    font-weight: 800;
+    font-size: 0.95rem;
+    letter-spacing: 0.02em;
+    color: #00ba88;
+    margin-right: 0.35rem;
+  }
+  .sb-top-sym {
+    font-weight: 700;
+    font-size: 0.95rem;
+  }
+  .sb-top-name {
+    font-size: 0.82rem;
+    opacity: 0.72;
+    margin-right: 0.35rem;
+  }
+
+  /* Stockbit-style Outlined Tag Pills */
+  .sb-tag {
+    display: inline-block;
+    padding: 0.12rem 0.52rem;
+    border-radius: 5px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .sb-tag-green {
+    color: #00ba88;
+    background: rgba(0, 186, 136, 0.11);
+    border: 1px solid rgba(0, 186, 136, 0.38);
+  }
+  .sb-tag-red {
+    color: #f23645;
+    background: rgba(242, 54, 69, 0.11);
+    border: 1px solid rgba(242, 54, 69, 0.38);
+  }
+  .sb-tag-amber {
+    color: #f59e0b;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+  }
+  .sb-tag-blue {
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.11);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+
+  /* Hero Quote Header inside Center Panel */
+  .sb-hero {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    background: var(--secondary-background-color, rgba(19, 23, 34, 0.75));
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 10px;
+    margin-bottom: 0.45rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .sb-hero-left {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .sb-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #00ba88 0%, #0ea5e9 100%);
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sb-hero-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .sb-hero-sub {
+    font-size: 0.8rem;
+    opacity: 0.68;
+    font-weight: 400;
+  }
+  .sb-hero-price-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    margin-top: 0.15rem;
+  }
+  .sb-price-big {
+    font-size: 1.45rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+  .sb-chg-up { color: #00ba88; font-weight: 700; font-size: 0.88rem; }
+  .sb-chg-dn { color: #f23645; font-weight: 700; font-size: 0.88rem; }
+  .sb-chg-fl { opacity: 0.75; font-weight: 600; font-size: 0.88rem; }
+
+  .sb-micro-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    font-size: 0.78rem;
+  }
+  .sb-micro-item span {
+    opacity: 0.62;
+    margin-right: 0.25rem;
+  }
+  .sb-micro-item b {
+    font-weight: 600;
+  }
+
+  /* Stockbit Right-Rail Net Dist <-> Net Acc Flow Bar */
+  .sb-flow-track {
+    position: relative;
+    height: 8px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #f23645 0%, #475569 50%, #00ba88 100%);
+    margin: 0.65rem 0 0.35rem 0;
+  }
+  .sb-flow-thumb {
+    position: absolute;
+    top: -4px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 3px solid #0f172a;
+    box-shadow: 0 0 6px rgba(0,0,0,0.45);
+    transform: translateX(-50%);
+  }
+  .sb-flow-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    opacity: 0.72;
+  }
+
+  /* Time Machine Stacked Bar */
+  .sb-tm-bar {
+    display: flex;
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 0.45rem 0;
+    background: rgba(148, 163, 184, 0.18);
+  }
+
+  /* Keystats Grid */
+  .sb-ks-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .sb-ks-cell {
+    padding: 0.5rem 0.65rem;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.06);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+  }
+  .sb-ks-lbl {
+    font-size: 0.72rem;
+    opacity: 0.66;
+    margin-bottom: 0.15rem;
+  }
+  .sb-ks-val {
+    font-size: 0.92rem;
+    font-weight: 700;
+  }
+
+  /* Action Verdict Banner (Stockbit Buy Button Aesthetic) */
+  .sb-verdict-pass {
+    width: 100%;
+    text-align: center;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    background: #00ba88;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 0.88rem;
+    margin-top: 0.4rem;
+  }
+  .sb-verdict-block {
+    width: 100%;
+    text-align: center;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    background: rgba(242, 54, 69, 0.18);
+    border: 1px solid #f23645;
+    color: #f23645;
+    font-weight: 700;
+    font-size: 0.85rem;
+    margin-top: 0.4rem;
+  }
+
+  /* Bottom Market Ticker Tape */
+  .sb-tape {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.05rem;
+    padding: 0.45rem 0.85rem;
+    border-radius: 8px;
+    background: var(--secondary-background-color, rgba(19, 23, 34, 0.92));
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    margin-top: 0.65rem;
+  }
+
+  /* Compact Left-Rail Watchlist Buttons */
+  div[data-testid="stButton"] > button {
+    padding: 0.32rem 0.6rem !important;
+    font-size: 0.81rem !important;
+    font-variant-numeric: tabular-nums !important;
+    border-radius: 7px !important;
+  }
+
+  /* Sleek Tabs */
+  button[data-baseweb="tab"] {
+    font-size: 0.85rem !important;
+    font-weight: 600 !important;
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.45rem !important;
+  }
+</style>
+"""
+
+
+def _esc(val: Any) -> str:
+    return html.escape(str(val if val is not None else ""))
 
 
 def _secret_str(key: str, default: str = "") -> str:
@@ -65,6 +347,7 @@ def _secret_str(key: str, default: str = "") -> str:
 
 
 def _require_auth() -> None:
+    st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
     expected = _secret_str("dashboard_password")
     if not expected:
         st.error(
@@ -76,19 +359,25 @@ def _require_auth() -> None:
     if st.session_state.get("authenticated"):
         return
 
-    st.title("🔐 IDX Stock Intelligence")
-    st.caption("Read-only analytical companion backed by the repository `data` branch.")
-    with st.form("login_form", clear_on_submit=False):
-        pw = st.text_input("Dashboard Password", type="password", autocomplete="current-password")
-        submitted = st.form_submit_button("Sign In", use_container_width=True)
-    if submitted:
-        if verify_password(pw, expected):
-            st.session_state["authenticated"] = True
-            st.rerun()
-        else:
-            st.error("Invalid password.")
-    st.divider()
-    st.caption(FOOTER_TEXT)
+    _, center_col, _ = st.columns([1.2, 1.6, 1.2])
+    with center_col:
+        st.markdown(
+            '<div class="sb-panel" style="margin-top:3rem;text-align:center;">'
+            '<div style="font-size:1.3rem;font-weight:800;color:#00ba88;">IDX INTELLIGENCE PRO</div>'
+            '<div style="font-size:0.83rem;opacity:0.72;margin-top:0.25rem;">Quantitative Multi-Agent IDX Terminal</div>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        with st.form("login_form", clear_on_submit=False):
+            pw = st.text_input("Terminal Password", type="password", autocomplete="current-password")
+            submitted = st.form_submit_button("Unlock Terminal", use_container_width=True, type="primary")
+        if submitted:
+            if verify_password(pw, expected):
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Invalid password.")
+        st.caption(FOOTER_TEXT)
     st.stop()
 
 
@@ -167,12 +456,12 @@ def _apply_transparent_theme(fig: go.Figure, height: int = 420) -> go.Figure:
         height=height,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=12, r=12, t=36, b=16),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        margin=dict(l=8, r=52, t=26, b=20),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=11)),
         hovermode="x unified",
     )
-    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,0.18)")
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,0.18)")
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.11)", zeroline=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.11)", zeroline=False)
     return fig
 
 
@@ -185,30 +474,245 @@ def _fmt_idr(val: Any) -> str:
         return "N/A"
 
 
-def _render_badge(label: str, tone: str) -> None:
-    colors = {
-        "green": ("#15803d", "rgba(34,197,94,0.16)"),
-        "red": ("#b91c1c", "rgba(239,68,68,0.16)"),
-        "amber": ("#b45309", "rgba(245,158,11,0.18)"),
-        "blue": ("#1d4ed8", "rgba(59,130,246,0.16)"),
-        "neutral": ("inherit", "rgba(128,128,128,0.16)"),
-    }
-    fg, bg = colors.get(tone, colors["neutral"])
-    st.markdown(
-        f'<span style="display:inline-block;padding:0.25rem 0.65rem;border-radius:999px;'
-        f'font-weight:600;font-size:0.85rem;color:{fg};background:{bg};border:1px solid rgba(128,128,128,0.28);">'
-        f"{label}</span>",
-        unsafe_allow_html=True,
+def _fmt_num_plain(val: Any) -> str:
+    try:
+        if val is None or pd.isna(val):
+            return "-"
+        return f"{float(val):,.0f}"
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
+def _select_ticker(sym: str) -> None:
+    clean = str(sym or "").strip().upper().removesuffix(".JK")
+    if clean:
+        st.session_state["selected_ticker"] = clean
+        st.query_params["ticker"] = clean
+
+
+def _get_ohlcv_for_interval(selected: str, candle_tf: str, doc: dict[str, Any] | None) -> tuple[pd.DataFrame, str]:
+    if candle_tf == "1D" and doc and doc.get("ohlcv_records"):
+        raw_records = doc["ohlcv_records"]
+        source_label = "Exported 1D snapshot (`data` branch)"
+    else:
+        raw_records = fetch_yahoo_ohlcv(selected, candle_tf)
+        if not raw_records and candle_tf == "1D" and doc and doc.get("ohlcv_records"):
+            raw_records = doc["ohlcv_records"]
+            source_label = "Exported 1D snapshot (`data` branch)"
+        else:
+            source_label = f"Delayed Yahoo `{candle_tf}` (WIB)"
+    df_ind = prepare_ohlcv_indicators(raw_records)
+    if not df_ind.empty:
+        df_ind = df_ind.tail(520).reset_index(drop=True)
+    return df_ind, source_label
+
+
+def _render_overview_area_chart(
+    selected: str,
+    df_plot: pd.DataFrame,
+    candle_tf: str,
+    level_specs: list[tuple[str, Any, str, str]],
+) -> None:
+    """Render Stockbit-style green/red mountain gradient chart with baseline & right price tag."""
+    if df_plot.empty:
+        st.info(f"No `{candle_tf}` chart bars returned for `{selected}.JK` right now.")
+        return
+
+    x_range, y_range = compute_initial_viewport(
+        df_plot,
+        timeframe=candle_tf,
+        vertical_pad_pct=10.0,
+        use_category_index=True,
     )
+    visible_n = 90 if candle_tf != "1D" else 130
+    sub = df_plot.tail(min(visible_n, len(df_plot)))
+    ref_price = float(sub["Open"].iloc[0]) if "Open" in sub.columns and pd.notna(sub["Open"].iloc[0]) else float(sub["Close"].iloc[0])
+    last_close = float(df_plot["Close"].iloc[-1])
+    is_up = last_close >= ref_price
+
+    line_col = "#00ba88" if is_up else "#f23645"
+    fill_col = "rgba(0, 186, 136, 0.17)" if is_up else "rgba(242, 54, 69, 0.18)"
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=df_plot["BarLabel"],
+            y=df_plot["Close"],
+            mode="lines",
+            name=f"{selected} ({candle_tf})",
+            line=dict(color=line_col, width=2.0),
+            fill="tozeroy",
+            fillcolor=fill_col,
+            hovertemplate="%{x}<br><b>Rp %{y:,.0f}</b><extra></extra>",
+        )
+    )
+    fig.add_hline(
+        y=ref_price,
+        line_dash="dot",
+        line_color="rgba(148, 163, 184, 0.45)",
+        annotation_text=f"Ref {ref_price:,.0f}",
+        annotation_position="top left",
+    )
+    for label, lvl, color, dash in level_specs:
+        if isinstance(lvl, (int, float)) and float(lvl) > 0:
+            fig.add_hline(
+                y=float(lvl),
+                line_color=color,
+                line_dash=dash,
+                line_width=1.1,
+                annotation_text=f"{label} {float(lvl):,.0f}",
+                annotation_position="right",
+            )
+
+    _apply_transparent_theme(fig, height=390)
+    fig.update_layout(
+        showlegend=False,
+        dragmode="pan",
+        spikedistance=-1,
+        annotations=list(fig.layout.annotations)
+        + [
+            dict(
+                xref="paper",
+                yref="y",
+                x=1.0,
+                y=last_close,
+                text=f"<b> {last_close:,.0f} </b>",
+                showarrow=False,
+                xanchor="left",
+                bgcolor=line_col,
+                font=dict(color="#ffffff", size=11),
+                borderpad=3,
+            )
+        ],
+    )
+    fig.update_xaxes(
+        type="category",
+        nticks=8,
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikedash="dot",
+        spikethickness=1,
+        spikecolor="rgba(148,163,184,0.55)",
+    )
+    if x_range is not None:
+        fig.update_xaxes(range=x_range)
+    fig.update_yaxes(side="right", fixedrange=False, range=y_range)
+    st.plotly_chart(fig, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
 
 
-def _render_market_overview(base_url: str, local_dir: str, index_doc: dict[str, Any] | None) -> None:
-    st.header("Market Overview")
-    scanner_doc = fetch_json_doc("scanner/latest.json", base_url, local_dir)
-    brief_doc = fetch_json_doc("morning_brief/latest.json", base_url, local_dir)
+def _render_pro_candlestick_chart(
+    selected: str,
+    df_plot: pd.DataFrame,
+    candle_tf: str,
+    chart_height: int,
+    vertical_pad_pct: float,
+    level_specs: list[tuple[str, Any, str, str]],
+) -> None:
+    if df_plot.empty:
+        st.warning(f"No `{candle_tf}` candles returned for `{selected}.JK`. Switch to TradingView or `1D`.")
+        return
 
+    x_vals = df_plot["BarLabel"]
+    x_range, y_range = compute_initial_viewport(
+        df_plot,
+        timeframe=candle_tf,
+        vertical_pad_pct=float(vertical_pad_pct),
+        use_category_index=True,
+    )
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.035,
+        row_heights=[0.60, 0.20, 0.20],
+    )
+    fig.add_trace(
+        go.Candlestick(
+            x=x_vals,
+            open=df_plot["Open"],
+            high=df_plot["High"],
+            low=df_plot["Low"],
+            close=df_plot["Close"],
+            name=f"{selected} ({candle_tf})",
+            increasing_line_color="#00ba88",
+            increasing_fillcolor="#00ba88",
+            decreasing_line_color="#f23645",
+            decreasing_fillcolor="#f23645",
+        ),
+        row=1,
+        col=1,
+    )
+    for col_name, color in (("EMA10", "#38bdf8"), ("SMA20", "#3b82f6"), ("SMA50", "#f59e0b"), ("SMA200", "#a855f7")):
+        if col_name in df_plot.columns and df_plot[col_name].notna().any():
+            fig.add_trace(
+                go.Scatter(x=x_vals, y=df_plot[col_name], mode="lines", name=col_name, line=dict(width=1.3, color=color)),
+                row=1,
+                col=1,
+            )
+
+    for label, lvl, color, dash in level_specs:
+        if isinstance(lvl, (int, float)) and float(lvl) > 0:
+            fig.add_hline(
+                y=float(lvl),
+                line_color=color,
+                line_dash=dash,
+                annotation_text=f"{label}: {float(lvl):,.0f}",
+                row=1,
+                col=1,
+            )
+
+    if df_plot["RSI14"].notna().any():
+        fig.add_trace(go.Scatter(x=x_vals, y=df_plot["RSI14"], name="RSI(14)", line=dict(color="#818cf8", width=1.5)), row=2, col=1)
+        fig.add_hline(y=70, line_dash="dot", line_color="rgba(242,54,69,0.55)", row=2, col=1)
+        fig.add_hline(y=30, line_dash="dot", line_color="rgba(0,186,136,0.55)", row=2, col=1)
+
+    if df_plot["MACD_line"].notna().any():
+        hist_colors = ["#00ba88" if (v or 0) >= 0 else "#f23645" for v in df_plot["MACD_hist"].fillna(0)]
+        fig.add_trace(go.Bar(x=x_vals, y=df_plot["MACD_hist"], name="MACD Hist", marker_color=hist_colors), row=3, col=1)
+        fig.add_trace(go.Scatter(x=x_vals, y=df_plot["MACD_line"], name="MACD", line=dict(color="#38bdf8", width=1.3)), row=3, col=1)
+        fig.add_trace(go.Scatter(x=x_vals, y=df_plot["MACD_signal"], name="Signal", line=dict(color="#fb923c", width=1.3)), row=3, col=1)
+
+    _apply_transparent_theme(fig, height=chart_height)
+    fig.update_layout(
+        xaxis_rangeslider_visible=False,
+        dragmode="pan",
+        spikedistance=-1,
+    )
+    fig.update_xaxes(
+        type="category",
+        nticks=9,
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikedash="dot",
+        spikethickness=1,
+        spikecolor="rgba(148,163,184,0.55)",
+    )
+    if x_range is not None:
+        fig.update_xaxes(range=x_range)
+
+    fig.update_yaxes(side="right", fixedrange=False, range=y_range, row=1, col=1)
+    fig.update_yaxes(side="right", fixedrange=True, row=2, col=1)
+    fig.update_yaxes(side="right", fixedrange=True, row=3, col=1)
+    st.plotly_chart(fig, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
+
+
+def _render_keystats_html(pairs: list[tuple[str, str]]) -> None:
+    cells = "".join(
+        f'<div class="sb-ks-cell"><div class="sb-ks-lbl">{_esc(lbl)}</div><div class="sb-ks-val">{_esc(val)}</div></div>'
+        for lbl, val in pairs
+    )
+    st.markdown(f'<div class="sb-ks-grid">{cells}</div>', unsafe_allow_html=True)
+
+
+def _render_screener_tab(
+    index_doc: dict[str, Any] | None,
+    scanner_doc: dict[str, Any] | None,
+    brief_doc: dict[str, Any] | None,
+    watchlist: list[dict[str, Any]],
+) -> None:
     if brief_doc and isinstance(brief_doc.get("macro"), dict):
-        st.subheader(f"Macro Snapshot ({brief_doc.get('as_of', '-')})")
         macro = brief_doc["macro"]
         cols = st.columns(min(4, max(1, len(macro))))
         for col, (label, item) in zip(cols, list(macro.items())[:4]):
@@ -218,18 +722,17 @@ def _render_market_overview(base_url: str, local_dir: str, index_doc: dict[str, 
             delta_str = f"{chg:+.2f}%" if isinstance(chg, (int, float)) else None
             col.metric(label, val_str, delta=delta_str)
         if brief_doc.get("brief_text"):
-            with st.expander("Latest Morning Brief (Telegram Digest)", expanded=False):
+            with st.expander(f"Morning Brief Digest ({brief_doc.get('as_of', '-')})", expanded=False):
                 st.markdown(brief_doc["brief_text"])
 
-    col_left, col_right = st.columns([3, 2], gap="large")
-
-    with col_left:
-        st.subheader("IDX80 / LQ45 Scanner Hits")
+    s_left, s_right = st.columns([3.2, 1.8], gap="medium")
+    with s_left:
+        st.markdown("##### IDX80 / LQ45 Setup Screener")
         if scanner_doc:
             st.caption(
-                f"Universe: **{scanner_doc.get('universe', 'IDX80')}** | "
-                f"Bar date: **{scanner_doc.get('as_of', '-')}** | "
-                f"Hits: **{scanner_doc.get('hit_count', 0)}** / {scanner_doc.get('usable', 0)} liquid names"
+                f"Universe: **{scanner_doc.get('universe', 'IDX80')}** • "
+                f"Bar: **{scanner_doc.get('as_of', '-')}** • "
+                f"Hits: **{scanner_doc.get('hit_count', 0)}** / {scanner_doc.get('usable', 0)} liquid stocks"
             )
             rows = normalize_scanner_rows(scanner_doc)
             if rows:
@@ -240,18 +743,17 @@ def _render_market_overview(base_url: str, local_dir: str, index_doc: dict[str, 
                     for s in str(item).split(",")
                     if s.strip()
                 })
-                chosen_setup = st.multiselect("Filter setup", options=all_setups, default=[])
+                chosen_setup = st.multiselect("Filter by setup rule", options=all_setups, default=[])
                 if chosen_setup:
-                    mask = df_scan["Setups"].apply(lambda x: any(sel in str(x) for sel in chosen_setup))
-                    df_scan = df_scan[mask]
-                st.dataframe(df_scan, use_container_width=True, hide_index=True)
+                    df_scan = df_scan[df_scan["Setups"].apply(lambda x: any(sel in str(x) for sel in chosen_setup))]
+                st.dataframe(df_scan, use_container_width=True, hide_index=True, height=340)
             else:
-                st.info("No setups triggered in the latest scanner run.")
+                st.info("No setups triggered in the latest scanner snapshot.")
         else:
             st.info("Scanner JSON (`scanner/latest.json`) is not published on the `data` branch yet.")
 
-    with col_right:
-        st.subheader("Sector Liquidity Heatmap (5D vs 20D Flow)")
+    with s_right:
+        st.markdown("##### Sector Liquidity Flow (5D vs 20D)")
         flows = (brief_doc or {}).get("sector_flows") or {}
         if isinstance(flows, dict) and flows:
             sorted_items = sorted(flows.items(), key=lambda kv: float(kv[1]), reverse=True)
@@ -260,397 +762,33 @@ def _render_market_overview(base_url: str, local_dir: str, index_doc: dict[str, 
             fig_hm = go.Figure(
                 data=go.Heatmap(
                     z=[[v] for v in vals],
-                    x=["Liquidity Flow %"],
+                    x=["Flow %"],
                     y=sectors,
-                    colorscale="RdYlGn",
+                    colorscale=[[0.0, "#f23645"], [0.5, "#1e293b"], [1.0, "#00ba88"]],
                     zmid=0.0,
                     text=[[f"{v:+.2f}%"] for v in vals],
                     texttemplate="%{text}",
                     hovertemplate="%{y}: %{z:+.2f}%<extra></extra>",
-                    showscale=True,
+                    showscale=False,
                 )
             )
             fig_hm.update_yaxes(autorange="reversed")
-            _apply_transparent_theme(fig_hm, height=max(260, 48 * len(sectors) + 70))
+            _apply_transparent_theme(fig_hm, height=max(260, 44 * len(sectors) + 40))
             st.plotly_chart(fig_hm, use_container_width=True)
         else:
-            st.info("Sector liquidity flow will appear after the first `morning_brief` export.")
+            st.info("Run `Morning Brief` once in GitHub Actions to populate sector liquidity flows.")
 
-    st.subheader("Watchlist Threshold Distances")
-    watchlist = (index_doc or {}).get("watchlist") or _load_watchlist_safe(ROOT_DIR / "watchlist.json")
+    st.markdown("##### Watchlist Threshold Distances")
     quotes = (scanner_doc or {}).get("quotes") or {}
     idx_tickers = (index_doc or {}).get("tickers") or []
     wl_rows = compute_watchlist_distances(watchlist, quotes=quotes, index_tickers=idx_tickers)
     if wl_rows:
         st.dataframe(pd.DataFrame(wl_rows), use_container_width=True, hide_index=True)
     else:
-        st.info("No watchlist entries found in `index.json` yet.")
+        st.info("No watchlist entries configured.")
 
 
-def _render_ticker_analysis(base_url: str, local_dir: str, index_doc: dict[str, Any] | None) -> None:
-    st.header("Ticker Deep Analysis")
-    tickers_meta = (index_doc or {}).get("tickers") or []
-    analyzed_tickers = sorted({str(t.get("ticker", "")).upper() for t in tickers_meta if t.get("ticker")})
-
-    watchlist_items = (index_doc or {}).get("watchlist") or _load_watchlist_safe(ROOT_DIR / "watchlist.json")
-    wl_by_ticker = {str(w.get("ticker", "")).upper(): w for w in watchlist_items if isinstance(w, dict) and w.get("ticker")}
-
-    scanner_doc = fetch_json_doc("scanner/latest.json", base_url, local_dir)
-    scanner_hits = (scanner_doc or {}).get("hits") or []
-    scanner_quotes = (scanner_doc or {}).get("quotes") or {}
-    extra_tickers = sorted(
-        (set(wl_by_ticker.keys()) | {str(h.get("ticker", "")).upper() for h in scanner_hits if h.get("ticker")})
-        - set(analyzed_tickers)
-    )
-    available_tickers = analyzed_tickers + extra_tickers
-    if not available_tickers:
-        available_tickers = ["BBRI", "BBCA", "BMRI", "TLKM", "ASII", "ANTM"]
-
-    qp_ticker = str(st.query_params.get("ticker") or "").strip().upper().removesuffix(".JK")
-    if qp_ticker and qp_ticker not in available_tickers:
-        available_tickers = [qp_ticker] + available_tickers
-    default_idx = available_tickers.index(qp_ticker) if qp_ticker in available_tickers else 0
-
-    sel_col, custom_col = st.columns([3, 2], gap="medium")
-    with sel_col:
-        chosen = st.selectbox(
-            "Select IDX Ticker (★ = AI Deep Analysis Exported)",
-            options=available_tickers,
-            index=default_idx,
-            format_func=lambda sym: f"{sym} ★" if sym in analyzed_tickers else sym,
-        )
-    with custom_col:
-        custom_sym = st.text_input("Or type any IDX ticker", value="", placeholder="e.g. BBCA, BREN, GOTO").strip().upper().removesuffix(".JK")
-
-    selected = custom_sym if custom_sym else chosen
-    st.query_params["ticker"] = selected
-
-    doc = fetch_json_doc(f"analyses/{selected}/latest.json", base_url, local_dir)
-    wl_entry = wl_by_ticker.get(selected) or {}
-    scan_quote = scanner_quotes.get(selected) if isinstance(scanner_quotes, dict) else None
-
-    tech = (doc or {}).get("technical") or {}
-    fund = (doc or {}).get("fundamentals") or {}
-    plan = (doc or {}).get("trader_plan") or {}
-    risk = (doc or {}).get("risk_check") or {}
-    tm = (doc or {}).get("time_machine") or {}
-    hist = (doc or {}).get("history_backtest") or {}
-    dec = (doc or {}).get("portfolio_decision") or {}
-    vflow = (doc or {}).get("volume_flow") or {}
-
-    if doc:
-        st.subheader(f"{selected} — {doc.get('company_name', selected)}")
-        st.caption(
-            f"Sector: **{doc.get('sector', 'Unknown')}** | Bar date: **{doc.get('as_of', '-')}** | "
-            f"{doc.get('quote_freshness', '')}"
-        )
-
-        rating = str(dec.get("rating") or "N/A").upper()
-        verdict = str(risk.get("verdict") or "N/A").upper()
-        rating_tone = "green" if rating in {"BUY", "OVERWEIGHT"} else ("red" if rating in {"SELL", "UNDERWEIGHT"} else "amber")
-        verdict_tone = "green" if verdict == "PASS" else ("red" if verdict == "BLOCK" else "neutral")
-
-        b1, b2, _ = st.columns([1, 1, 4])
-        with b1:
-            _render_badge(f"Rating: {rating}", rating_tone)
-        with b2:
-            _render_badge(f"Risk Gate: {verdict}", verdict_tone)
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Last Close", _fmt_idr(tech.get("price")), delta=f"{tech['change_1d']:+.2f}% 1D" if isinstance(tech.get("change_1d"), (int, float)) else None)
-        m2.metric("RSI(14)", f"{tech['rsi_14']:.1f}" if isinstance(tech.get("rsi_14"), (int, float)) else "N/A")
-        m3.metric("P/E | PBV", f"{fund.get('pe', 'N/A')}x | {fund.get('pbv', 'N/A')}x")
-        m4.metric("Planned R:R", f"{plan.get('risk_reward_ratio', 'N/A')}x")
-
-        if risk.get("reasons"):
-            st.warning("Risk Gate Reasons: " + " | ".join(str(r) for r in risk["reasons"]))
-        if risk.get("warnings"):
-            st.info("Warnings: " + " | ".join(str(w) for w in risk["warnings"]))
-    else:
-        sector_hint = wl_entry.get("sector") or (scan_quote or {}).get("sector") or "IDX Equity"
-        st.subheader(f"{selected}.JK — Live Chart Preview")
-        st.caption(
-            f"Sector: **{sector_hint}** | No exported `/analyze {selected}` snapshot on the `data` branch yet "
-            f"(send `/analyze {selected}` in Telegram to unlock AI Entry/SL/TP, Bull vs Bear & Time Machine)."
-        )
-
-    # --- Reference horizontal levels (AI plan first, else Watchlist levels) ---
-    if doc and plan:
-        level_specs = [
-            ("AI Entry", plan.get("entry_mid"), "#22c55e", "dot"),
-            ("AI Stop Loss", plan.get("stop_loss"), "#ef4444", "dash"),
-            ("AI Target Profit", plan.get("target_price"), "#10b981", "dash"),
-        ]
-    elif wl_entry:
-        level_specs = [
-            ("Watchlist Buy <", wl_entry.get("buy_below"), "#22c55e", "dot"),
-            ("Watchlist Stop", wl_entry.get("stop_loss"), "#ef4444", "dash"),
-            ("Watchlist Sell >", wl_entry.get("sell_above"), "#10b981", "dash"),
-        ]
-    else:
-        level_specs = []
-
-    # --- Multi-Timeframe Chart Toolbar (5m / 1H / 4H / 1D + Plotly vs TradingView) ---
-    tb1, tb2, tb3, tb4 = st.columns([2.2, 1.8, 1.3, 1.5], gap="medium")
-    with tb1:
-        chart_engine = st.radio(
-            "Chart Engine",
-            options=["Plotly + AI Levels", "TradingView (Drawing Tools)"],
-            index=0,
-            horizontal=True,
-        )
-    with tb2:
-        candle_tf = st.radio(
-            "Candle Timeframe",
-            options=list(INTERVAL_OPTIONS),
-            index=3,
-            horizontal=True,
-        )
-    with tb3:
-        chart_height = st.slider("Chart Height (px)", min_value=480, max_value=1100, value=720, step=40)
-    with tb4:
-        if chart_engine.startswith("Plotly"):
-            vertical_pad_pct = st.slider(
-                "Candle Y-Pad %",
-                min_value=2,
-                max_value=45,
-                value=8,
-                step=1,
-                help="Smaller % = taller/stretched candles; larger % = shorter/compressed candles.",
-            )
-            tv_theme = "Dark"
-        else:
-            tv_theme = st.radio("TradingView Theme", options=["Dark", "Light"], index=0, horizontal=True)
-            vertical_pad_pct = 8
-
-    latest_candle_close: float | None = None
-
-    if chart_engine.startswith("Plotly"):
-        if candle_tf == "1D" and doc and doc.get("ohlcv_records"):
-            raw_records = doc["ohlcv_records"]
-            source_label = "Exported 1D snapshot (`data` branch)"
-        else:
-            raw_records = fetch_yahoo_ohlcv(selected, candle_tf)
-            if not raw_records and candle_tf == "1D" and doc and doc.get("ohlcv_records"):
-                raw_records = doc["ohlcv_records"]
-                source_label = "Exported 1D snapshot (`data` branch)"
-            else:
-                source_label = f"Delayed Yahoo Finance `{candle_tf}` feed (WIB, 90s cache)"
-
-        df_ind = prepare_ohlcv_indicators(raw_records)
-        if not df_ind.empty:
-            df_plot = df_ind.tail(520).reset_index(drop=True)
-            latest_candle_close = float(df_plot["Close"].iloc[-1])
-            st.caption(
-                f"Source: {source_label} ({len(df_plot)} `{candle_tf}` bars) | "
-                "Scroll wheel: zoom | Drag chart: pan | Drag right price axis up/down: stretch/compress candles | Double-click: reset."
-            )
-
-            x_vals = df_plot["BarLabel"]
-            x_range, y_range = compute_initial_viewport(
-                df_plot,
-                timeframe=candle_tf,
-                vertical_pad_pct=float(vertical_pad_pct),
-                use_category_index=True,
-            )
-            fig = make_subplots(
-                rows=3,
-                cols=1,
-                shared_xaxes=True,
-                vertical_spacing=0.04,
-                row_heights=[0.58, 0.21, 0.21],
-                subplot_titles=(f"{selected} ({candle_tf}) & Moving Averages", "RSI (14)", "MACD (12, 26, 9)"),
-            )
-            fig.add_trace(
-                go.Candlestick(
-                    x=x_vals,
-                    open=df_plot["Open"],
-                    high=df_plot["High"],
-                    low=df_plot["Low"],
-                    close=df_plot["Close"],
-                    name=f"OHLC ({candle_tf})",
-                ),
-                row=1,
-                col=1,
-            )
-            for col_name, color in (("SMA20", "#3b82f6"), ("SMA50", "#f59e0b"), ("SMA200", "#a855f7"), ("EMA10", "#06b6d4")):
-                if col_name in df_plot.columns and df_plot[col_name].notna().any():
-                    fig.add_trace(
-                        go.Scatter(x=x_vals, y=df_plot[col_name], mode="lines", name=col_name, line=dict(width=1.4, color=color)),
-                        row=1,
-                        col=1,
-                    )
-
-            for label, lvl, color, dash in level_specs:
-                if isinstance(lvl, (int, float)) and float(lvl) > 0:
-                    fig.add_hline(
-                        y=float(lvl),
-                        line_color=color,
-                        line_dash=dash,
-                        annotation_text=f"{label}: Rp {float(lvl):,.0f}",
-                        row=1,
-                        col=1,
-                    )
-
-            if df_plot["RSI14"].notna().any():
-                fig.add_trace(go.Scatter(x=x_vals, y=df_plot["RSI14"], name="RSI(14)", line=dict(color="#6366f1", width=1.6)), row=2, col=1)
-                fig.add_hline(y=70, line_dash="dot", line_color="rgba(239,68,68,0.6)", row=2, col=1)
-                fig.add_hline(y=30, line_dash="dot", line_color="rgba(34,197,94,0.6)", row=2, col=1)
-
-            if df_plot["MACD_line"].notna().any():
-                hist_colors = ["#22c55e" if (v or 0) >= 0 else "#ef4444" for v in df_plot["MACD_hist"].fillna(0)]
-                fig.add_trace(go.Bar(x=x_vals, y=df_plot["MACD_hist"], name="Histogram", marker_color=hist_colors), row=3, col=1)
-                fig.add_trace(go.Scatter(x=x_vals, y=df_plot["MACD_line"], name="MACD", line=dict(color="#3b82f6", width=1.4)), row=3, col=1)
-                fig.add_trace(go.Scatter(x=x_vals, y=df_plot["MACD_signal"], name="Signal", line=dict(color="#f97316", width=1.4)), row=3, col=1)
-
-            _apply_transparent_theme(fig, height=chart_height)
-            fig.update_layout(
-                xaxis_rangeslider_visible=False,
-                dragmode="pan",
-                spikedistance=-1,
-            )
-            fig.update_xaxes(
-                type="category",
-                nticks=10,
-                showspikes=True,
-                spikemode="across",
-                spikesnap="cursor",
-                spikedash="dot",
-                spikethickness=1,
-                spikecolor="rgba(148,163,184,0.65)",
-            )
-            if x_range is not None:
-                fig.update_xaxes(range=x_range)
-
-            fig.update_yaxes(side="right", fixedrange=False, range=y_range, row=1, col=1)
-            fig.update_yaxes(side="right", fixedrange=True, row=2, col=1)
-            fig.update_yaxes(side="right", fixedrange=True, row=3, col=1)
-
-            st.plotly_chart(fig, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
-        else:
-            st.warning(
-                f"No `{candle_tf}` candles returned for `{selected}.JK` right now. "
-                "Switch to **TradingView (Drawing Tools)** or try `1D`."
-            )
-    else:
-        valid_lvls = [f"**{lbl}:** Rp {float(v):,.0f}" for lbl, v, _, _ in level_specs if isinstance(v, (int, float)) and float(v) > 0]
-        if valid_lvls:
-            st.caption("Reference levels for manual TradingView drawing: " + "  |  ".join(valid_lvls))
-        tv_html = build_tradingview_widget_html(
-            selected,
-            interval=candle_tf,
-            height=chart_height,
-            theme=tv_theme.lower(),
-        )
-        components.html(tv_html, height=chart_height + 16, scrolling=False)
-
-    # --- Time Machine & Session Lot Calculator ---
-    tm_col, calc_col = st.columns(2, gap="large")
-    with tm_col:
-        st.subheader("IDX Swing Time Machine (10,000x Bootstrap)")
-        if doc and tm.get("available"):
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Hit Target First", f"{tm.get('p_target', 0) * 100:.1f}%")
-            c2.metric("Hit Stop First", f"{tm.get('p_stop', 0) * 100:.1f}%")
-            c3.metric("Neither (Horizon)", f"{tm.get('p_neither', 0) * 100:.1f}%")
-            st.caption(f"Avg R: **{tm.get('avg_r', 0):+.3f}R** | Verdict: **{tm.get('verdict', 'N/A')}**")
-        elif doc:
-            st.info(tm.get("reason", "Time Machine simulation unavailable."))
-        else:
-            st.info(f"Run `/analyze {selected}` in Telegram to compute 10,000x Monte Carlo swing probabilities & 2Y setup backtests.")
-
-        if doc and hist.get("available") and isinstance(hist.get("setups"), dict):
-            st.markdown("**2Y Historical Setup Replay**")
-            bt_rows = [
-                {
-                    "Setup": name,
-                    "Triggered": stats.get("triggered", 0),
-                    "Win Rate %": stats.get("win_rate_pct", 0),
-                    "Avg Return %": stats.get("avg_ret_pct", 0),
-                }
-                for name, stats in hist["setups"].items()
-            ]
-            if bt_rows:
-                st.dataframe(pd.DataFrame(bt_rows), use_container_width=True, hide_index=True)
-
-    with calc_col:
-        st.subheader("Session Lot-Size Calculator")
-        st.caption("Computed in your browser session only — never saved or published.")
-        budget_jt = st.slider("Portfolio Capital (Million IDR)", min_value=5, max_value=500, value=50, step=5)
-        max_risk_pct = st.slider("Max Risk per Trade (%)", min_value=0.25, max_value=3.0, value=1.0, step=0.25)
-
-        ref_spot = float(
-            tech.get("price")
-            or (scan_quote or {}).get("close")
-            or latest_candle_close
-            or 1000.0
-        )
-        wl_buy = float(wl_entry["buy_below"]) if isinstance(wl_entry.get("buy_below"), (int, float)) and float(wl_entry["buy_below"]) > 0 else None
-        wl_sl = float(wl_entry["stop_loss"]) if isinstance(wl_entry.get("stop_loss"), (int, float)) and float(wl_entry["stop_loss"]) > 0 else None
-        wl_tp = float(wl_entry["sell_above"]) if isinstance(wl_entry.get("sell_above"), (int, float)) and float(wl_entry["sell_above"]) > 0 else None
-
-        default_entry = float(plan.get("entry_mid") or wl_buy or ref_spot)
-        default_sl = float(plan.get("stop_loss") or wl_sl or max(50.0, default_entry * 0.95))
-        default_tp = float(plan.get("target_price") or wl_tp or default_entry * 1.10)
-
-        p1, p2, p3 = st.columns(3)
-        entry_val = p1.number_input("Entry (Rp)", min_value=1.0, value=default_entry, step=10.0)
-        sl_val = p2.number_input("Stop Loss (Rp)", min_value=1.0, value=default_sl, step=10.0)
-        tp_val = p3.number_input("Target (Rp)", min_value=1.0, value=default_tp, step=10.0)
-
-        calc = compute_lot_calculator(
-            budget_idr=budget_jt * 1_000_000.0,
-            max_risk_pct=max_risk_pct,
-            entry_price=entry_val,
-            stop_loss=sl_val,
-            target_price=tp_val,
-            current_price=tech.get("price") or (scan_quote or {}).get("close") or latest_candle_close,
-        )
-        r1, r2, r3 = st.columns(3)
-        r1.metric("Recommended Lots", f"{calc['lots']} Lot ({calc['shares']:,} sh)")
-        r2.metric("Order Value", _fmt_idr(calc["order_value_idr"]))
-        r3.metric("Max Risk (incl. fees)", _fmt_idr(calc["max_loss_idr"]))
-        st.caption(
-            f"Gatekeeper: **{calc['verdict']}** | Live R:R **{calc['live_rr']}x** | "
-            f"Limiting factor: `{calc['limiting_factor']}`"
-        )
-
-    if doc:
-        # --- Bull vs Bear Thesis & Strategic Summary ---
-        st.subheader("Research Debate: Bull vs Bear")
-        if dec.get("strategic_summary"):
-            st.info(f"**Portfolio Manager Summary:** {dec['strategic_summary']}")
-        bull_col, bear_col = st.columns(2, gap="large")
-        with bull_col:
-            st.markdown("#### 🐂 Bull Thesis")
-            st.write(doc.get("bull_thesis") or "-")
-        with bear_col:
-            st.markdown("#### 🐻 Bear Thesis")
-            st.write(doc.get("bear_thesis") or "-")
-
-        with st.expander("Volume Flow & Fundamentals Detail", expanded=False):
-            st.json({"fundamentals": fund, "volume_flow": vflow, "trader_plan": plan, "portfolio_decision": dec})
-
-        # --- Tagged News ---
-        st.subheader("Tagged News & Catalysts")
-        news_items = doc.get("news") or []
-        if news_items:
-            for item in news_items:
-                tags = item.get("tags") or []
-                tag_prefix = " ".join(f"`[{t}]`" for t in tags)
-                title = item.get("title") or "Untitled"
-                source = item.get("source") or "News"
-                link = item.get("link") or ""
-                if link:
-                    st.markdown(f"- {tag_prefix} [{title}]({link}) — *{source}*")
-                else:
-                    st.markdown(f"- {tag_prefix} {title} — *{source}*")
-        else:
-            st.info("No recent headlines captured for this ticker.")
-
-
-def _render_paper_ledger(base_url: str, local_dir: str) -> None:
-    st.header("Paper Trading Ledger (Private)")
+def _render_paper_portfolio_tab(base_url: str, local_dir: str, scanner_doc: dict[str, Any] | None) -> None:
     gist_id = _secret_str("paper_gist_id")
     gist_tok = _secret_str("paper_gist_token") or _secret_str("github_pat")
     local_path = _secret_str("paper_ledger_path")
@@ -660,7 +798,6 @@ def _render_paper_ledger(base_url: str, local_dir: str) -> None:
         st.warning("Unable to load private paper ledger from the configured secret source.")
         return
 
-    scanner_doc = fetch_json_doc("scanner/latest.json", base_url, local_dir)
     quotes = (scanner_doc or {}).get("quotes") or {}
     metrics = compute_paper_metrics(ledger, quotes=quotes)
 
@@ -677,35 +814,37 @@ def _render_paper_ledger(base_url: str, local_dir: str) -> None:
                 x=eq_df["Label"],
                 y=eq_df["Equity (IDR)"],
                 mode="lines+markers",
+                line=dict(color="#00ba88", width=2),
                 fill="tozeroy",
+                fillcolor="rgba(0,186,136,0.14)",
                 name="Equity",
             )
         )
         fig_eq.update_layout(title="Equity Curve (Realized + Mark-to-Market)", dragmode="pan")
-        _apply_transparent_theme(fig_eq, height=340)
+        _apply_transparent_theme(fig_eq, height=300)
         st.plotly_chart(fig_eq, use_container_width=True, config=TRADINGVIEW_CHART_CONFIG)
 
-    c_open, c_hist = st.columns(2, gap="large")
+    c_open, c_hist = st.columns(2, gap="medium")
     with c_open:
-        st.subheader("Open Positions")
+        st.markdown("##### Open Positions")
         if metrics["open_positions"]:
             st.dataframe(pd.DataFrame(metrics["open_positions"]), use_container_width=True, hide_index=True)
         else:
             st.info("No open paper positions.")
 
     with c_hist:
-        st.subheader("R-Multiple Distribution")
+        st.markdown("##### R-Multiple Distribution")
         r_vals = metrics["r_multiples"]
         if r_vals:
-            fig_r = go.Figure(go.Histogram(x=r_vals, nbinsx=10, name="R-Multiple"))
-            fig_r.add_vline(x=0.0, line_dash="dash", line_color="rgba(128,128,128,0.8)")
-            _apply_transparent_theme(fig_r, height=320)
+            fig_r = go.Figure(go.Histogram(x=r_vals, nbinsx=10, marker_color="#00ba88", name="R-Multiple"))
+            fig_r.add_vline(x=0.0, line_dash="dash", line_color="rgba(148,163,184,0.8)")
+            _apply_transparent_theme(fig_r, height=280)
             st.plotly_chart(fig_r, use_container_width=True)
         else:
             st.info("Close at least one trade with a Stop Loss to plot R-multiples.")
 
     if metrics["closed_trades"]:
-        with st.expander(f"Closed Trades ({metrics['closed_count']})", expanded=False):
+        with st.expander(f"Closed Trades History ({metrics['closed_count']})", expanded=False):
             st.dataframe(pd.DataFrame(metrics["closed_trades"]), use_container_width=True, hide_index=True)
 
 
@@ -714,38 +853,557 @@ def main() -> None:
 
     base_url = _secret_str("data_base_url")
     local_dir = _secret_str("local_data_dir")
+
     index_doc = fetch_json_doc("index.json", base_url, local_dir)
+    scanner_doc = fetch_json_doc("scanner/latest.json", base_url, local_dir)
+    brief_doc = fetch_json_doc("morning_brief/latest.json", base_url, local_dir)
 
-    show_paper = has_private_paper_source(st.secrets)
-    pages = ["Market Overview", "Ticker Analysis"] + (["Paper Ledger"] if show_paper else [])
+    analyzed_list = (index_doc or {}).get("tickers") or []
+    analyzed_set = {str(t.get("ticker", "")).upper() for t in analyzed_list if t.get("ticker")}
+    watchlist_items = (index_doc or {}).get("watchlist") or _load_watchlist_safe(ROOT_DIR / "watchlist.json")
+    wl_by_ticker = {str(w.get("ticker", "")).upper(): w for w in watchlist_items if isinstance(w, dict) and w.get("ticker")}
+    scanner_hits = (scanner_doc or {}).get("hits") or []
+    scanner_quotes = (scanner_doc or {}).get("quotes") or {}
 
-    qp_ticker = str(st.query_params.get("ticker") or "").strip()
-    default_page_idx = 1 if qp_ticker else 0
+    all_rail = build_watchlist_rail_items(
+        watchlist=watchlist_items,
+        quotes=scanner_quotes,
+        scanner_hits=scanner_hits,
+        analyzed_tickers=analyzed_list,
+        mode="watchlist",
+    )
+    default_sym = all_rail[0]["ticker"] if all_rail else "BBRI"
 
-    with st.sidebar:
-        st.title("📈 IDX Intelligence")
-        page = st.radio("Navigation", options=pages, index=default_page_idx)
-        st.divider()
-        if index_doc:
-            st.caption(f"Index updated: `{str(index_doc.get('exported_at', '-'))[:19]}`")
-            st.caption(f"Tickers indexed: **{len(index_doc.get('tickers') or [])}**")
-        if st.button("🔄 Refresh Cached Data", use_container_width=True):
+    qp_ticker = str(st.query_params.get("ticker") or "").strip().upper().removesuffix(".JK")
+    if "selected_ticker" not in st.session_state:
+        st.session_state["selected_ticker"] = qp_ticker or default_sym
+    elif qp_ticker and qp_ticker != st.session_state["selected_ticker"] and "qp_synced" not in st.session_state:
+        st.session_state["selected_ticker"] = qp_ticker
+        st.session_state["qp_synced"] = True
+
+    selected = str(st.session_state["selected_ticker"] or default_sym).upper()
+    st.query_params["ticker"] = selected
+
+    doc = fetch_json_doc(f"analyses/{selected}/latest.json", base_url, local_dir)
+    wl_entry = wl_by_ticker.get(selected) or {}
+    scan_quote = scanner_quotes.get(selected) if isinstance(scanner_quotes, dict) else None
+    hit_entry = next((h for h in scanner_hits if str(h.get("ticker", "")).upper() == selected), None)
+
+    tech = (doc or {}).get("technical") or {}
+    fund = (doc or {}).get("fundamentals") or {}
+    plan = (doc or {}).get("trader_plan") or {}
+    risk = (doc or {}).get("risk_check") or {}
+    tm = (doc or {}).get("time_machine") or {}
+    hist = (doc or {}).get("history_backtest") or {}
+    dec = (doc or {}).get("portfolio_decision") or {}
+    vflow = (doc or {}).get("volume_flow") or {}
+
+    company_name = str(
+        (doc or {}).get("company_name")
+        or wl_entry.get("name")
+        or wl_entry.get("sector")
+        or (scan_quote or {}).get("sector")
+        or f"{selected} Tbk."
+    )
+    sector_name = str((doc or {}).get("sector") or wl_entry.get("sector") or (scan_quote or {}).get("sector") or "IDX Equity")
+    rating = str(dec.get("rating") or "").upper()
+    verdict = str(risk.get("verdict") or "").upper()
+
+    # --- Top Stockbit-Style Terminal Ribbon ---
+    top_left, top_jump, top_actions = st.columns([4.4, 1.3, 1.1], gap="small")
+    with top_left:
+        pills: list[str] = [f'<span class="sb-tag sb-tag-green">{_esc(sector_name)}</span>']
+        if rating and rating != "N/A":
+            r_cls = "sb-tag-green" if rating in {"BUY", "OVERWEIGHT"} else ("sb-tag-red" if rating in {"SELL", "UNDERWEIGHT"} else "sb-tag-amber")
+            pills.append(f'<span class="sb-tag {r_cls}">AI: {_esc(rating)}</span>')
+        if verdict in {"PASS", "BLOCK"}:
+            v_cls = "sb-tag-green" if verdict == "PASS" else "sb-tag-red"
+            pills.append(f'<span class="sb-tag {v_cls}">Risk Gate: {_esc(verdict)}</span>')
+        for s_tag in (hit_entry or {}).get("setups") or []:
+            pills.append(f'<span class="sb-tag sb-tag-blue">{_esc(s_tag)}</span>')
+        if selected in wl_by_ticker:
+            pills.append('<span class="sb-tag sb-tag-amber">★ Watchlist</span>')
+
+        st.markdown(
+            f'<div class="sb-topbar">'
+            f'<span class="sb-brand">⚡ IDX PRO</span>'
+            f'<span class="sb-top-sym">{_esc(selected)}</span>'
+            f'<span class="sb-top-name">{_esc(company_name)}</span>'
+            f'{"".join(pills)}'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    with top_jump:
+        jump_val = st.text_input(
+            "Jump Ticker",
+            value="",
+            placeholder="🔍 Ticker (e.g. BBCA, ADRO)",
+            label_visibility="collapsed",
+        )
+        if jump_val.strip():
+            clean_jump = jump_val.strip().upper().removesuffix(".JK")
+            if clean_jump != selected:
+                _select_ticker(clean_jump)
+                st.rerun()
+
+    with top_actions:
+        a1, a2 = st.columns(2, gap="small")
+        if a1.button("🔄 Sync", use_container_width=True, help="Refresh cached market & analysis JSON"):
             fetch_json_doc.clear()
             fetch_yahoo_ohlcv.clear()
             fetch_private_ledger.clear()
             st.rerun()
-        if st.button("Sign Out", use_container_width=True):
+        if a2.button("Exit", use_container_width=True, help="Lock terminal"):
             st.session_state["authenticated"] = False
             st.rerun()
 
-    if page == "Market Overview":
-        _render_market_overview(base_url, local_dir, index_doc)
-    elif page == "Ticker Analysis":
-        _render_ticker_analysis(base_url, local_dir, index_doc)
-    elif page == "Paper Ledger" and show_paper:
-        _render_paper_ledger(base_url, local_dir)
+    # --- Reference Levels (AI Plan first, else Watchlist) ---
+    if doc and plan:
+        level_specs = [
+            ("AI Entry", plan.get("entry_mid"), "#00ba88", "dot"),
+            ("Stop Loss", plan.get("stop_loss"), "#f23645", "dash"),
+            ("Target", plan.get("target_price"), "#10b981", "dash"),
+        ]
+    elif wl_entry:
+        level_specs = [
+            ("Buy <", wl_entry.get("buy_below"), "#00ba88", "dot"),
+            ("Stop", wl_entry.get("stop_loss"), "#f23645", "dash"),
+            ("Sell >", wl_entry.get("sell_above"), "#10b981", "dash"),
+        ]
+    else:
+        level_specs = []
 
-    st.divider()
+    # =========================================================================
+    # 3-COLUMN STOCKBIT WORKSPACE: [Watchlist Rail | Center Chart/Tabs | Right Flow/Order]
+    # =========================================================================
+    col_rail, col_center, col_right = st.columns([1.15, 3.45, 1.45], gap="medium")
+
+    # ---------------- LEFT RAIL: WATCHLIST / SCANNER / AI ★ ----------------
+    with col_rail:
+        rail_mode_label = st.radio(
+            "List Source",
+            options=["Watchlist", "Scanner", "AI ★"],
+            index=0,
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        mode_map = {"Watchlist": "watchlist", "Scanner": "scanner", "AI ★": "analyzed"}
+        rail_items = build_watchlist_rail_items(
+            watchlist=watchlist_items,
+            quotes=scanner_quotes,
+            scanner_hits=scanner_hits,
+            analyzed_tickers=analyzed_list,
+            mode=mode_map[rail_mode_label],
+        )
+        rail_filter = st.text_input("Filter list", value="", placeholder="Filter list...", label_visibility="collapsed").strip().upper()
+        if rail_filter:
+            rail_items = [it for it in rail_items if rail_filter in it["ticker"] or rail_filter in it["sector"].upper()]
+
+        with st.container(height=685, border=True):
+            if not rail_items:
+                st.caption("No stocks in this list yet. Run `/scan` or `/analyze BBRI` via Telegram.")
+            for item in rail_items:
+                sym = item["ticker"]
+                p_str = _fmt_num_plain(item["price"])
+                chg = item["change_pct"]
+                if isinstance(chg, (int, float)):
+                    arrow = "+" if chg > 0 else ""
+                    c_str = f"{arrow}{chg:.2f}%"
+                else:
+                    c_str = ""
+                star = "★ " if item["is_analyzed"] else ""
+                btn_lbl = f"{star}{sym}  ·  {p_str}  {c_str}".strip()
+                if st.button(
+                    btn_lbl,
+                    key=f"rail_btn_{rail_mode_label}_{sym}",
+                    use_container_width=True,
+                    type="primary" if sym == selected else "secondary",
+                ):
+                    _select_ticker(sym)
+                    st.rerun()
+
+    # ---------------- CENTER WORKSPACE: HERO + TABS ----------------
+    with col_center:
+        if "active_tf" not in st.session_state:
+            st.session_state["active_tf"] = "1D"
+
+        df_active, source_label = _get_ohlcv_for_interval(selected, st.session_state["active_tf"], doc)
+        latest_candle_close = float(df_active["Close"].iloc[-1]) if not df_active.empty else None
+
+        spot_price = (
+            float(tech["price"])
+            if isinstance(tech.get("price"), (int, float))
+            else (
+                float(scan_quote["close"])
+                if isinstance((scan_quote or {}).get("close"), (int, float))
+                else latest_candle_close
+            )
+        )
+        chg_1d = (
+            float(tech["change_1d"])
+            if isinstance(tech.get("change_1d"), (int, float))
+            else (
+                float(scan_quote["change_pct"])
+                if isinstance((scan_quote or {}).get("change_pct"), (int, float))
+                else (
+                    round((float(df_active["Close"].iloc[-1]) - float(df_active["Close"].iloc[-2])) / float(df_active["Close"].iloc[-2]) * 100.0, 2)
+                    if len(df_active) >= 2 and float(df_active["Close"].iloc[-2]) > 0
+                    else None
+                )
+            )
+        )
+
+        if isinstance(chg_1d, (int, float)):
+            chg_cls = "sb-chg-up" if chg_1d > 0 else ("sb-chg-dn" if chg_1d < 0 else "sb-chg-fl")
+            arrow_sym = "↗" if chg_1d > 0 else ("↘" if chg_1d < 0 else "•")
+            pts = (spot_price - (spot_price / (1.0 + chg_1d / 100.0))) if (spot_price and chg_1d != -100.0) else 0.0
+            chg_html = f'<span class="{chg_cls}">{arrow_sym} {pts:+,.0f} ({chg_1d:+.2f}%)</span>'
+        else:
+            chg_html = '<span class="sb-chg-fl">• N/A</span>'
+
+        vol_r = vflow.get("vol_ratio_20d") if isinstance(vflow.get("vol_ratio_20d"), (int, float)) else (scan_quote or {}).get("vol_ratio_20d")
+        turn_b = (scan_quote or {}).get("turnover_b") or (hit_entry or {}).get("turnover_b")
+        rsi_v = tech.get("rsi_14") if isinstance(tech.get("rsi_14"), (int, float)) else (
+            float(df_active["RSI14"].iloc[-1]) if (not df_active.empty and pd.notna(df_active["RSI14"].iloc[-1])) else (scan_quote or {}).get("rsi")
+        )
+        sma20_v = tech.get("sma_20") if isinstance(tech.get("sma_20"), (int, float)) else (
+            float(df_active["SMA20"].iloc[-1]) if (not df_active.empty and pd.notna(df_active["SMA20"].iloc[-1])) else (scan_quote or {}).get("ma20")
+        )
+
+        st.markdown(
+            f'<div class="sb-hero">'
+            f'  <div class="sb-hero-left">'
+            f'    <div class="sb-avatar">{_esc(selected[:2])}</div>'
+            f'    <div>'
+            f'      <div class="sb-hero-title">{_esc(selected)} <span class="sb-hero-sub">{_esc(company_name)}</span></div>'
+            f'      <div class="sb-hero-price-row">'
+            f'        <span class="sb-price-big">{_fmt_num_plain(spot_price)}</span>'
+            f'        {chg_html}'
+            f'      </div>'
+            f'    </div>'
+            f'  </div>'
+            f'  <div class="sb-micro-stats">'
+            f'    <div class="sb-micro-item"><span>Vol 20D</span><b>{f"{float(vol_r):.2f}x" if isinstance(vol_r, (int, float)) else "-"}</b></div>'
+            f'    <div class="sb-micro-item"><span>Val</span><b>{f"Rp {float(turn_b):.2f}B" if isinstance(turn_b, (int, float)) else "-"}</b></div>'
+            f'    <div class="sb-micro-item"><span>RSI(14)</span><b>{f"{float(rsi_v):.1f}" if isinstance(rsi_v, (int, float)) else "-"}</b></div>'
+            f'    <div class="sb-micro-item"><span>SMA20</span><b>{_fmt_num_plain(sma20_v)}</b></div>'
+            f'    <div class="sb-micro-item"><span>R:R</span><b>{f"{plan.get('risk_reward_ratio')}x" if plan.get("risk_reward_ratio") else "-"}</b></div>'
+            f'  </div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        show_paper = has_private_paper_source(st.secrets)
+        tab_names = ["Overview", "Pro Chart", "AI Analysis", "Keystats & News", "Market Screener"] + (
+            ["Paper Portfolio"] if show_paper else []
+        )
+        tabs = st.tabs(tab_names)
+
+        # --- TAB 1: OVERVIEW (Stockbit Gradient Mountain Chart + Keystats) ---
+        with tabs[0]:
+            ov_c1, ov_c2 = st.columns([2.4, 2.6], gap="small")
+            with ov_c1:
+                ov_tf = st.radio(
+                    "Overview Timeframe",
+                    options=list(INTERVAL_OPTIONS),
+                    index=list(INTERVAL_OPTIONS).index(st.session_state["active_tf"]),
+                    horizontal=True,
+                    key="ov_tf_radio",
+                    label_visibility="collapsed",
+                )
+                if ov_tf != st.session_state["active_tf"]:
+                    st.session_state["active_tf"] = ov_tf
+                    st.rerun()
+            with ov_c2:
+                st.caption(f"{source_label} • Scroll wheel to zoom, drag to pan")
+
+            _render_overview_area_chart(selected, df_active, st.session_state["active_tf"], level_specs)
+
+            st.markdown("##### Keystats")
+            ks_pairs = build_keystats_pairs(tech, fund, vflow, plan, quote=scan_quote)
+            _render_keystats_html(ks_pairs)
+
+            if dec.get("strategic_summary"):
+                st.info(f"**Portfolio Manager ({rating}):** {dec['strategic_summary']}")
+            elif not doc:
+                st.caption(
+                    f"💡 Send `/analyze {selected}` to your Telegram bot to populate AI Bull/Bear thesis, "
+                    "fundamental valuation normalized for USD/IDR, and 10,000x Time Machine probabilities."
+                )
+
+        # --- TAB 2: PRO CHART (Candlestick + Indicators OR TradingView Widget) ---
+        with tabs[1]:
+            pc1, pc2, pc3 = st.columns([2.4, 2.0, 1.0], gap="small")
+            with pc1:
+                chart_engine = st.radio(
+                    "Chart Engine",
+                    options=["Plotly + AI Levels", "TradingView (Drawing Tools)"],
+                    index=0,
+                    horizontal=True,
+                    label_visibility="collapsed",
+                )
+            with pc2:
+                pro_tf = st.radio(
+                    "Pro Timeframe",
+                    options=list(INTERVAL_OPTIONS),
+                    index=list(INTERVAL_OPTIONS).index(st.session_state["active_tf"]),
+                    horizontal=True,
+                    key="pro_tf_radio",
+                    label_visibility="collapsed",
+                )
+                if pro_tf != st.session_state["active_tf"]:
+                    st.session_state["active_tf"] = pro_tf
+                    st.rerun()
+            with pc3:
+                with st.popover("⚙️ Scale", use_container_width=True):
+                    chart_height = st.slider("Chart Height (px)", min_value=480, max_value=1100, value=660, step=40)
+                    vertical_pad_pct = st.slider(
+                        "Candle Y-Pad %",
+                        min_value=2,
+                        max_value=45,
+                        value=8,
+                        step=1,
+                        help="Lower % = taller candles; Higher % = shorter/compressed candles.",
+                    )
+                    tv_theme = st.radio("TradingView Theme", options=["Dark", "Light"], index=0, horizontal=True)
+
+            if chart_engine.startswith("Plotly"):
+                _render_pro_candlestick_chart(
+                    selected=selected,
+                    df_plot=df_active,
+                    candle_tf=st.session_state["active_tf"],
+                    chart_height=chart_height,
+                    vertical_pad_pct=float(vertical_pad_pct),
+                    level_specs=level_specs,
+                )
+            else:
+                valid_lvls = [
+                    f"**{lbl}:** Rp {float(v):,.0f}"
+                    for lbl, v, _, _ in level_specs
+                    if isinstance(v, (int, float)) and float(v) > 0
+                ]
+                if valid_lvls:
+                    st.caption("Reference levels: " + "  |  ".join(valid_lvls))
+                tv_html = build_tradingview_widget_html(
+                    selected,
+                    interval=st.session_state["active_tf"],
+                    height=chart_height,
+                    theme=tv_theme.lower(),
+                )
+                components.html(tv_html, height=chart_height + 12, scrolling=False)
+
+        # --- TAB 3: AI ANALYSIS & DEBATE ---
+        with tabs[2]:
+            if doc:
+                if risk.get("reasons"):
+                    st.warning("Risk Gatekeeper Block Reasons: " + " | ".join(str(r) for r in risk["reasons"]))
+                if risk.get("warnings"):
+                    st.info(" Execution Warnings: " + " | ".join(str(w) for w in risk["warnings"]))
+                if dec.get("strategic_summary"):
+                    st.success(f"**{rating} ({dec.get('time_horizon', 'Swing')}):** {dec['strategic_summary']}")
+
+                b_col, r_col = st.columns(2, gap="medium")
+                with b_col:
+                    st.markdown(
+                        f'<div class="sb-panel"><div style="color:#00ba88;font-weight:700;margin-bottom:0.35rem;">'
+                        f"🐂 Bull Researcher Thesis</div>"
+                        f'<div style="font-size:0.88rem;line-height:1.55;">{_esc(doc.get("bull_thesis") or "-")}</div></div>',
+                        unsafe_allow_html=True,
+                    )
+                with r_col:
+                    st.markdown(
+                        f'<div class="sb-panel"><div style="color:#f23645;font-weight:700;margin-bottom:0.35rem;">'
+                        f"🐻 Bear Researcher Counter-Thesis</div>"
+                        f'<div style="font-size:0.88rem;line-height:1.55;">{_esc(doc.get("bear_thesis") or "-")}</div></div>',
+                        unsafe_allow_html=True,
+                    )
+
+                if hist.get("available") and isinstance(hist.get("setups"), dict):
+                    st.markdown("##### 2-Year Historical Setup Backtest")
+                    bt_rows = [
+                        {
+                            "Setup Rule": name,
+                            "Signals (2Y)": stats.get("triggered", 0),
+                            "Win Rate %": stats.get("win_rate_pct", 0),
+                            "Avg Return %": stats.get("avg_ret_pct", 0),
+                        }
+                        for name, stats in hist["setups"].items()
+                    ]
+                    if bt_rows:
+                        st.dataframe(pd.DataFrame(bt_rows), use_container_width=True, hide_index=True)
+            else:
+                st.info(
+                    f"No exported multi-agent report for **{selected}** yet. "
+                    f"Send `/analyze {selected}` in Telegram to run the 9-node LangGraph debate."
+                )
+
+        # --- TAB 4: KEYSTATS & NEWS ---
+        with tabs[3]:
+            st.markdown("##### Valuation, Technical & Liquidity Keystats")
+            _render_keystats_html(build_keystats_pairs(tech, fund, vflow, plan, quote=scan_quote))
+            st.markdown("##### Tagged Catalyst News")
+            news_items = (doc or {}).get("news") or []
+            if news_items:
+                for item in news_items:
+                    tags = item.get("tags") or []
+                    tag_prefix = " ".join(f"`[{t}]`" for t in tags)
+                    title = item.get("title") or "Untitled"
+                    source = item.get("source") or "IDX News"
+                    link = item.get("link") or ""
+                    if link:
+                        st.markdown(f"- {tag_prefix} [{title}]({link}) — *{source}*")
+                    else:
+                        st.markdown(f"- {tag_prefix} {title} — *{source}*")
+            else:
+                st.info(f"Run `/analyze {selected}` in Telegram to fetch & tag recent news catalysts.")
+
+            if doc:
+                with st.expander("Raw Exported JSON Payload", expanded=False):
+                    st.json({"fundamentals": fund, "volume_flow": vflow, "trader_plan": plan, "portfolio_decision": dec})
+
+        # --- TAB 5: MARKET SCREENER ---
+        with tabs[4]:
+            _render_screener_tab(index_doc, scanner_doc, brief_doc, watchlist_items)
+
+        # --- TAB 6: CONDITIONAL PAPER PORTFOLIO ---
+        if show_paper and len(tabs) > 5:
+            with tabs[5]:
+                _render_paper_portfolio_tab(base_url, local_dir, scanner_doc)
+
+    # ---------------- RIGHT RAIL: FLOW GAUGE, TIME MACHINE & ORDER SIZER ----------------
+    with col_right:
+        # 1. Stockbit-style Net Dist <-> Net Acc Flow Meter
+        flow = compute_flow_meter_score(vflow, tech, quote=scan_quote)
+        f_col = "#00ba88" if flow["tone"] == "green" else ("#f23645" if flow["tone"] == "red" else "#94a3b8")
+        st.markdown(
+            f'<div class="sb-panel">'
+            f'  <div style="display:flex;justify-content:space-between;align-items:center;">'
+            f'    <span style="font-weight:700;font-size:0.88rem;">Volume & Flow</span>'
+            f'    <span style="font-size:0.76rem;font-weight:700;color:{f_col};">{_esc(flow["label"])}</span>'
+            f'  </div>'
+            f'  <div class="sb-flow-track"><div class="sb-flow-thumb" style="left:{flow["score"]}%;"></div></div>'
+            f'  <div class="sb-flow-labels"><span>Net Dist</span><span>Neutral</span><span>Net Acc</span></div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        # 2. Swing Time Machine Probability Card
+        if doc and tm.get("available"):
+            p_win = round(float(tm.get("p_target", 0)) * 100.0, 1)
+            p_loss = round(float(tm.get("p_stop", 0)) * 100.0, 1)
+            p_flat = max(0.0, round(100.0 - p_win - p_loss, 1))
+            avg_r = float(tm.get("avg_r", 0.0))
+            r_col = "#00ba88" if avg_r > 0 else ("#f23645" if avg_r < 0 else "#94a3b8")
+            st.markdown(
+                f'<div class="sb-panel">'
+                f'  <div style="display:flex;justify-content:space-between;align-items:center;">'
+                f'    <span style="font-weight:700;font-size:0.88rem;">Time Machine (10k)</span>'
+                f'    <span style="font-size:0.8rem;font-weight:700;color:{r_col};">{avg_r:+.2f}R</span>'
+                f'  </div>'
+                f'  <div class="sb-tm-bar">'
+                f'    <div style="width:{p_win}%;background:#00ba88;" title="Target First {p_win}%"></div>'
+                f'    <div style="width:{p_flat}%;background:#64748b;" title="Neither {p_flat}%"></div>'
+                f'    <div style="width:{p_loss}%;background:#f23645;" title="Stop First {p_loss}%"></div>'
+                f'  </div>'
+                f'  <div style="display:flex;justify-content:space-between;font-size:0.75rem;">'
+                f'    <span style="color:#00ba88;font-weight:600;">TP {p_win}%</span>'
+                f'    <span style="opacity:0.7;">Hold {p_flat}%</span>'
+                f'    <span style="color:#f23645;font-weight:600;">SL {p_loss}%</span>'
+                f'  </div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div class="sb-panel">'
+                f'  <div style="font-weight:700;font-size:0.88rem;">Time Machine (10k)</div>'
+                f'  <div style="font-size:0.78rem;opacity:0.7;margin-top:0.25rem;">'
+                f"Run <code>/analyze {_esc(selected)}</code> in Telegram to unlock 15-day Monte Carlo odds.</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+        # 3. Stockbit Order-Ticket Style Lot-Size Calculator (Session-Only)
+        with st.container(border=True):
+            st.markdown("**Position Sizer & Risk Ticket**")
+            st.caption("Session-only calculator (never saved).")
+
+            ref_spot = float(spot_price or 1000.0)
+            wl_buy = float(wl_entry["buy_below"]) if isinstance(wl_entry.get("buy_below"), (int, float)) and float(wl_entry["buy_below"]) > 0 else None
+            wl_sl = float(wl_entry["stop_loss"]) if isinstance(wl_entry.get("stop_loss"), (int, float)) and float(wl_entry["stop_loss"]) > 0 else None
+            wl_tp = float(wl_entry["sell_above"]) if isinstance(wl_entry.get("sell_above"), (int, float)) and float(wl_entry["sell_above"]) > 0 else None
+
+            default_entry = float(plan.get("entry_mid") or wl_buy or ref_spot)
+            default_sl = float(plan.get("stop_loss") or wl_sl or max(50.0, round(default_entry * 0.95, 0)))
+            default_tp = float(plan.get("target_price") or wl_tp or round(default_entry * 1.10, 0))
+
+            budget_jt = st.slider("Capital (Million IDR)", min_value=5, max_value=500, value=50, step=5)
+            max_risk_pct = st.slider("Max Risk / Trade (%)", min_value=0.25, max_value=3.0, value=1.0, step=0.25)
+
+            entry_val = st.number_input("Entry Price (Rp)", min_value=1.0, value=default_entry, step=10.0, key=f"en_{selected}")
+            s1, s2 = st.columns(2, gap="small")
+            sl_val = s1.number_input("Stop Loss", min_value=1.0, value=default_sl, step=10.0, key=f"sl_{selected}")
+            tp_val = s2.number_input("Target", min_value=1.0, value=default_tp, step=10.0, key=f"tp_{selected}")
+
+            calc = compute_lot_calculator(
+                budget_idr=budget_jt * 1_000_000.0,
+                max_risk_pct=max_risk_pct,
+                entry_price=entry_val,
+                stop_loss=sl_val,
+                target_price=tp_val,
+                current_price=spot_price,
+            )
+
+            st.markdown(
+                f'<div style="font-size:0.81rem;line-height:1.65;font-variant-numeric:tabular-nums;">'
+                f'<div style="display:flex;justify-content:space-between;"><span style="opacity:0.7;">Max Lots:</span><b>{calc["lots"]} Lot ({calc["shares"]:,} sh)</b></div>'
+                f'<div style="display:flex;justify-content:space-between;"><span style="opacity:0.7;">Order Value:</span><b>{_fmt_idr(calc["order_value_idr"])}</b></div>'
+                f'<div style="display:flex;justify-content:space-between;"><span style="opacity:0.7;">Max Loss (incl. fee):</span><b style="color:#f23645;">{_fmt_idr(calc["max_loss_idr"])}</b></div>'
+                f'<div style="display:flex;justify-content:space-between;"><span style="opacity:0.7;">Live R:R:</span><b>{calc["live_rr"]}x</b></div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+            if calc["verdict"] == "PASS" and calc["lots"] > 0:
+                st.markdown(
+                    f'<div class="sb-verdict-pass">PASS — {calc["lots"]} Lot ({calc["live_rr"]}x R:R)</div>',
+                    unsafe_allow_html=True,
+                )
+                st.code(
+                    f"/paperbuy {selected} {int(entry_val)} {calc['lots']} {int(sl_val)} {int(tp_val)}",
+                    language="text",
+                )
+            else:
+                reason_short = calc["reasons"][0] if calc.get("reasons") else f"Limited by {calc['limiting_factor']}"
+                st.markdown(
+                    f'<div class="sb-verdict-block">BLOCK — {_esc(reason_short)}</div>',
+                    unsafe_allow_html=True,
+                )
+
+    # --- Bottom Running Market Tape (Stockbit Bottom Bar) ---
+    tape_parts: list[str] = []
+    for m_lbl, m_obj in list(((brief_doc or {}).get("macro") or {}).items())[:4]:
+        if isinstance(m_obj, dict) and isinstance(m_obj.get("close"), (int, float)):
+            mc = float(m_obj["close"])
+            mp = m_obj.get("change_pct")
+            col = "#00ba88" if isinstance(mp, (int, float)) and mp > 0 else ("#f23645" if isinstance(mp, (int, float)) and mp < 0 else "#94a3b8")
+            mp_str = f" ({mp:+.2f}%)" if isinstance(mp, (int, float)) else ""
+            tape_parts.append(f'<span><b>{_esc(m_lbl)}</b> <span style="color:{col};">{mc:,.2f}{mp_str}</span></span>')
+
+    for item in all_rail[:7]:
+        if isinstance(item.get("price"), (int, float)):
+            ic = item.get("change_pct")
+            col = "#00ba88" if isinstance(ic, (int, float)) and ic > 0 else ("#f23645" if isinstance(ic, (int, float)) and ic < 0 else "#94a3b8")
+            ic_str = f" {ic:+.2f}%" if isinstance(ic, (int, float)) else ""
+            tape_parts.append(
+                f'<span><b>{_esc(item["ticker"])}</b> {float(item["price"]):,.0f}'
+                f'<span style="color:{col};">{ic_str}</span></span>'
+            )
+
+    if tape_parts:
+        st.markdown(f'<div class="sb-tape">{"".join(tape_parts)}</div>', unsafe_allow_html=True)
+
     st.caption(FOOTER_TEXT)
 
 

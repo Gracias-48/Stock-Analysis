@@ -498,3 +498,185 @@ def build_tradingview_widget_html(
         f'<script type="text/javascript">new TradingView.widget({cfg_json});</script>'
         f"</div>"
     )
+
+
+def build_watchlist_rail_items(
+    watchlist: list[dict[str, Any]] | None,
+    quotes: dict[str, dict[str, Any]] | None = None,
+    scanner_hits: list[dict[str, Any]] | None = None,
+    analyzed_tickers: list[dict[str, Any]] | None = None,
+    mode: str = "watchlist",
+) -> list[dict[str, Any]]:
+    """Build compact left-rail stock cards for Watchlist, Scanner Hits, or AI Analyzed filters."""
+    q_map = {str(k).upper(): v for k, v in (quotes or {}).items() if isinstance(v, dict)}
+    hit_map = {
+        str(h.get("ticker", "")).upper(): h
+        for h in (scanner_hits or [])
+        if isinstance(h, dict) and h.get("ticker")
+    }
+    ana_map = {
+        str(t.get("ticker", "")).upper(): t
+        for t in (analyzed_tickers or [])
+        if isinstance(t, dict) and t.get("ticker")
+    }
+    wl_map = {
+        str(w.get("ticker", "")).strip().upper().removesuffix(".JK"): w
+        for w in (watchlist or [])
+        if isinstance(w, dict) and w.get("ticker")
+    }
+    dist_map = {
+        row["Ticker"]: row
+        for row in compute_watchlist_distances(list(wl_map.values()), quotes=q_map, index_tickers=analyzed_tickers)
+    }
+
+    mode_key = str(mode or "watchlist").strip().lower()
+    if mode_key == "scanner":
+        ordered_syms = [str(h.get("ticker", "")).upper() for h in (scanner_hits or []) if isinstance(h, dict) and h.get("ticker")]
+    elif mode_key == "analyzed":
+        ordered_syms = sorted(ana_map.keys())
+    else:
+        ordered_syms = list(wl_map.keys())
+        if not ordered_syms:
+            ordered_syms = sorted(set(ana_map.keys()) | set(hit_map.keys()))
+
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for sym in ordered_syms:
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        q = q_map.get(sym) or {}
+        h = hit_map.get(sym) or {}
+        a = ana_map.get(sym) or {}
+        w = wl_map.get(sym) or {}
+        d = dist_map.get(sym) or {}
+
+        price_raw = q.get("close") if is_num(q.get("close")) else (h.get("close") if is_num(h.get("close")) else a.get("price"))
+        price = float(price_raw) if is_num(price_raw) and float(price_raw) > 0 else None
+
+        chg_raw = q.get("change_pct") if is_num(q.get("change_pct")) else (h.get("change_pct") if is_num(h.get("change_pct")) else a.get("change_1d"))
+        chg = float(chg_raw) if is_num(chg_raw) else None
+
+        name = str(a.get("company_name") or w.get("name") or w.get("sector") or h.get("sector") or q.get("sector") or sym)
+        sector = str(a.get("sector") or w.get("sector") or h.get("sector") or q.get("sector") or "IDX")
+        setups = list(h.get("setups") or [])
+        rating = str(a.get("rating") or "").upper()
+        zone = str(d.get("Zone") or "")
+
+        badge = ""
+        if rating and rating != "N/A":
+            badge = rating
+        elif zone in {"IN BUY ZONE", "STOP BREACHED", "ABOVE TARGET"}:
+            badge = zone
+        elif setups:
+            badge = setups[0]
+
+        items.append({
+            "ticker": sym,
+            "name": name,
+            "sector": sector,
+            "price": price,
+            "change_pct": chg,
+            "setups": setups,
+            "rating": rating,
+            "zone": zone,
+            "badge": badge,
+            "is_analyzed": sym in ana_map,
+            "turnover_b": h.get("turnover_b") if is_num(h.get("turnover_b")) else q.get("turnover_b"),
+            "vol_ratio_20d": h.get("vol_ratio_20d") if is_num(h.get("vol_ratio_20d")) else q.get("vol_ratio_20d"),
+            "rsi": h.get("rsi") if is_num(h.get("rsi")) else q.get("rsi"),
+            "ma20": h.get("ma20") if is_num(h.get("ma20")) else q.get("ma20"),
+        })
+    return items
+
+
+def compute_flow_meter_score(
+    volume_flow: dict[str, Any] | None = None,
+    technical: dict[str, Any] | None = None,
+    quote: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute a 0..100 Net Distribution <-> Net Accumulation gauge score from volume & momentum."""
+    vf = volume_flow or {}
+    tech = technical or {}
+    q = quote or {}
+
+    score = 50.0
+    diag = str(vf.get("flow_diagnosis") or vf.get("signal") or "").lower()
+    if "akumulasi" in diag or "accumulation" in diag:
+        score += 22.0
+    elif "distribusi" in diag or "distribution" in diag:
+        score -= 22.0
+
+    chg_raw = tech.get("change_1d") if is_num(tech.get("change_1d")) else q.get("change_pct")
+    vol_raw = vf.get("vol_ratio_20d") if is_num(vf.get("vol_ratio_20d")) else q.get("vol_ratio_20d")
+    vol_mult = min(2.0, max(0.5, float(vol_raw))) if is_num(vol_raw) else 1.0
+
+    if is_num(chg_raw):
+        score += max(-18.0, min(18.0, float(chg_raw) * 3.5 * vol_mult))
+
+    price_raw = tech.get("price") if is_num(tech.get("price")) else q.get("close")
+    sma20_raw = tech.get("sma_20") if is_num(tech.get("sma_20")) else q.get("ma20")
+    if is_num(price_raw) and is_num(sma20_raw) and float(sma20_raw) > 0:
+        score += 7.0 if float(price_raw) >= float(sma20_raw) else -7.0
+
+    rsi_raw = tech.get("rsi_14") if is_num(tech.get("rsi_14")) else q.get("rsi")
+    if is_num(rsi_raw):
+        score += max(-8.0, min(8.0, (float(rsi_raw) - 50.0) * 0.35))
+
+    clamped = round(max(4.0, min(96.0, score)), 1)
+    if clamped >= 58.0:
+        label = str(vf.get("flow_diagnosis") or "Net Accumulation")
+        tone = "green"
+    elif clamped <= 42.0:
+        label = str(vf.get("flow_diagnosis") or "Net Distribution")
+        tone = "red"
+    else:
+        label = str(vf.get("flow_diagnosis") or "Balanced / Neutral Flow")
+        tone = "neutral"
+
+    return {"score": clamped, "label": label, "tone": tone}
+
+
+def build_keystats_pairs(
+    technical: dict[str, Any] | None = None,
+    fundamentals: dict[str, Any] | None = None,
+    volume_flow: dict[str, Any] | None = None,
+    plan: dict[str, Any] | None = None,
+    quote: dict[str, Any] | None = None,
+) -> list[tuple[str, str]]:
+    """Return formatted key-value pairs for the Stockbit-style Keystats grid."""
+    t = technical or {}
+    f = fundamentals or {}
+    v = volume_flow or {}
+    p = plan or {}
+    q = quote or {}
+
+    def _rp(val: Any) -> str:
+        return f"Rp {float(val):,.0f}" if is_num(val) and float(val) > 0 else "-"
+
+    def _num(val: Any, suffix: str = "", digits: int = 2) -> str:
+        return f"{float(val):.{digits}f}{suffix}" if is_num(val) else "-"
+
+    rsi = t.get("rsi_14") if is_num(t.get("rsi_14")) else q.get("rsi")
+    sma20 = t.get("sma_20") if is_num(t.get("sma_20")) else q.get("ma20")
+    vol_r = v.get("vol_ratio_20d") if is_num(v.get("vol_ratio_20d")) else q.get("vol_ratio_20d")
+    turn_b = q.get("turnover_b")
+
+    low52 = _rp(t.get("low_52w"))
+    high52 = _rp(t.get("high_52w"))
+    range52 = f"{low52} – {high52}" if (low52 != "-" or high52 != "-") else "-"
+
+    return [
+        ("P/E Ratio (TTM)", _num(f.get("pe"), "x")),
+        ("Price to Book (PBV)", _num(f.get("pbv"), "x")),
+        ("Return on Equity (ROE)", _num(f.get("roe"), "%")),
+        ("Debt to Equity (DER)", _num(f.get("der"), "x")),
+        ("Dividend Yield", _num(f.get("div_yield"), "%")),
+        ("RSI (14)", _num(rsi, "", 1)),
+        ("SMA 20", _rp(sma20)),
+        ("SMA 50 / SMA 200", f"{_rp(t.get('sma_50'))} / {_rp(t.get('sma_200'))}"),
+        ("ATR (14) Volatility", _rp(t.get("atr_14"))),
+        ("52-Week Range", range52),
+        ("20D Volume Ratio", _num(vol_r, "x")),
+        ("Daily Turnover", f"Rp {float(turn_b):.2f}B" if is_num(turn_b) else (str(p.get("entry_range")) if p.get("entry_range") else "-")),
+    ]

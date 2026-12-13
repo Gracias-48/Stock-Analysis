@@ -369,6 +369,7 @@ def _load_watchlist_safe(watchlist_path: Path) -> list[dict[str, Any]]:
                 if isinstance(item, dict) and item.get("ticker"):
                     out.append({
                         "ticker": str(item["ticker"]).strip().upper().removesuffix(".JK"),
+                        "name": str(item.get("name") or ""),
                         "sector": str(item.get("sector") or ""),
                         "buy_below": item.get("buy_below"),
                         "sell_above": item.get("sell_above"),

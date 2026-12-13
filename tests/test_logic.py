@@ -878,6 +878,38 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertIn('"hide_side_toolbar": false', tv_html)
         self.assertNotIn("<x>", tv_html)
 
+    def test_terminal_rail_flow_meter_and_keystats(self) -> None:
+        wl = [{"ticker": "ADRO", "name": "Alamtri Resources", "sector": "Energy", "buy_below": 2400, "sell_above": 2900, "stop_loss": 2100}]
+        quotes = {"ADRO": {"close": 2360.0, "change_pct": -0.42, "vol_ratio_20d": 1.25, "rsi": 44.0, "ma20": 2410.0}}
+        hits = [{"ticker": "INCO", "sector": "Tambang", "close": 3560.0, "change_pct": 2.1, "setups": ["bull_flag"]}]
+        analyzed = [{"ticker": "ADRO", "company_name": "Alamtri Resources Tbk", "rating": "OVERWEIGHT", "price": 2360.0}]
+
+        rail_wl = dl.build_watchlist_rail_items(wl, quotes=quotes, scanner_hits=hits, analyzed_tickers=analyzed, mode="watchlist")
+        self.assertEqual(len(rail_wl), 1)
+        self.assertEqual(rail_wl[0]["ticker"], "ADRO")
+        self.assertTrue(rail_wl[0]["is_analyzed"])
+        self.assertEqual(rail_wl[0]["badge"], "OVERWEIGHT")
+
+        rail_sc = dl.build_watchlist_rail_items(wl, quotes=quotes, scanner_hits=hits, analyzed_tickers=analyzed, mode="scanner")
+        self.assertEqual(rail_sc[0]["ticker"], "INCO")
+
+        acc = dl.compute_flow_meter_score(
+            {"flow_diagnosis": "Akumulasi Institusi", "vol_ratio_20d": 1.6},
+            {"price": 3100.0, "sma_20": 2980.0, "change_1d": 2.4, "rsi_14": 61.0},
+        )
+        dist = dl.compute_flow_meter_score(
+            {"flow_diagnosis": "Distribusi Kuat", "vol_ratio_20d": 1.7},
+            {"price": 320.0, "sma_20": 345.0, "change_1d": -3.03, "rsi_14": 34.0},
+        )
+        self.assertGreater(acc["score"], 60.0)
+        self.assertEqual(acc["tone"], "green")
+        self.assertLess(dist["score"], 40.0)
+        self.assertEqual(dist["tone"], "red")
+
+        ks = dict(dl.build_keystats_pairs({"rsi_14": 51.2, "sma_20": 3050.0}, {"pe": 8.4, "pbv": 1.62}))
+        self.assertEqual(ks["P/E Ratio (TTM)"], "8.40x")
+        self.assertEqual(ks["SMA 20"], "Rp 3,050")
+
 
 class TelegramDashboardLinkTest(unittest.TestCase):
     def test_reply_markup_helpers(self) -> None:
