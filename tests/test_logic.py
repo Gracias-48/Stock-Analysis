@@ -27,6 +27,8 @@ import idx_quant as iq  # noqa: E402
 import idx_scanner as isc  # noqa: E402
 import paper_ledger as pl  # noqa: E402
 import pandas as pd  # noqa: E402
+import strategies.base as sb  # noqa: E402
+import strategies.levels as sl  # noqa: E402
 
 
 class AlertRulesTest(unittest.TestCase):
@@ -1095,6 +1097,107 @@ class WorkflowYamlValidationTest(unittest.TestCase):
             self.assertIn(name, parsed)
             triggers = parsed[name].get("on") or parsed[name].get(True) or {}
             self.assertIn("workflow_dispatch", triggers, f"{name} missing workflow_dispatch trigger")
+
+
+class StrategyFrameworkAndLevelsTest(unittest.TestCase):
+    def _sample_df(self, n: int = 80) -> pd.DataFrame:
+        dates = pd.date_range("2026-01-01", periods=n, freq="B")
+        highs: list[float] = []
+        lows: list[float] = []
+        closes: list[float] = []
+        vols: list[float] = []
+        for i in range(n):
+            # Create clear swing peak at idx 20 (High=1200) and swing low at idx 35 (Low=900)
+            if 15 <= i <= 25:
+                base = 1100.0 + (20 - abs(i - 20)) * 15.0
+            elif 30 <= i <= 40:
+                base = 980.0 - (16 - abs(i - 35)) * 5.0
+            else:
+                base = 1020.0 + (i % 5) * 4.0
+            closes.append(base)
+            highs.append(base + (25.0 if i == 20 else 10.0))
+            lows.append(base - (25.0 if i == 35 else 10.0))
+            vols.append(2_000_000.0 if i == n - 1 else 1_000_000.0)
+        return pd.DataFrame(
+            {
+                "Date": dates.strftime("%Y-%m-%d"),
+                "Open": closes,
+                "High": highs,
+                "Low": lows,
+                "Close": closes,
+                "Volume": vols,
+            }
+        )
+
+    def test_vectorized_levels_and_strict_no_lookahead(self) -> None:
+        df = self._sample_df(80)
+        atr = sl.compute_atr(df, period=14)
+        rsi = sl.compute_rsi(df["Close"], period=14)
+        h20 = sl.high_20d(df, include_current=False)
+        h55 = sl.high_55d(df, include_current=False)
+        vr = sl.volume_ratio(df, window=20, include_current=False)
+        sh = sl.swing_highs(df, pivot_bars=3)
+        slo = sl.swing_lows(df, pivot_bars=3)
+
+        self.assertEqual(len(atr), 80)
+        self.assertTrue(pd.notna(atr.iloc[-1]) and float(atr.iloc[-1]) > 0)
+        self.assertTrue(pd.notna(rsi.iloc[-1]) and 0.0 <= float(rsi.iloc[-1]) <= 100.0)
+        self.assertTrue(pd.notna(h20.iloc[-1]))
+        self.assertTrue(pd.notna(h55.iloc[-1]))
+        self.assertAlmostEqual(float(vr.iloc[-1]), 2.0, places=4)
+
+        # 3-bar pivot peak at idx 20 MUST NOT appear at idx 20..22, MUST appear on confirmation bar idx 23
+        self.assertTrue(pd.isna(sh.iloc[20]))
+        self.assertTrue(pd.isna(sh.iloc[22]))
+        self.assertEqual(float(sh.iloc[23]), float(df["High"].iloc[20]))
+
+        # 3-bar pivot low at idx 35 MUST appear on confirmation bar idx 38
+        self.assertTrue(pd.isna(slo.iloc[37]))
+        self.assertEqual(float(slo.iloc[38]), float(df["Low"].iloc[35]))
+
+        sr = sl.nearest_support_resistance(df, price=1025.0, pivot_bars=3, lookback=80)
+        self.assertIsNotNone(sr["support"])
+        self.assertIsNotNone(sr["resistance"])
+        self.assertLess(sr["support"], 1025.0)
+        self.assertGreater(sr["resistance"], 1025.0)
+
+        # No-lookahead invariant: mutating bars after T=45 cannot change any indicator/pivot up to T=45
+        df_mut = df.copy()
+        df_mut.loc[46:, "High"] = 9999.0
+        df_mut.loc[46:, "Low"] = 100.0
+        df_mut.loc[46:, "Close"] = 5000.0
+        df_mut.loc[46:, "Volume"] = 99_000_000.0
+
+        pd.testing.assert_series_equal(sl.swing_highs(df, 3).iloc[:46], sl.swing_highs(df_mut, 3).iloc[:46])
+        pd.testing.assert_series_equal(sl.swing_lows(df, 3).iloc[:46], sl.swing_lows(df_mut, 3).iloc[:46])
+        pd.testing.assert_series_equal(sl.compute_atr(df, 14).iloc[:46], sl.compute_atr(df_mut, 14).iloc[:46])
+        pd.testing.assert_series_equal(sl.compute_rsi(df["Close"], 14).iloc[:46], sl.compute_rsi(df_mut["Close"], 14).iloc[:46])
+        pd.testing.assert_series_equal(sl.high_20d(df).iloc[:46], sl.high_20d(df_mut).iloc[:46])
+
+    def test_build_normalized_signal_enforces_idx_ticks_and_rr(self) -> None:
+        sig = sb.build_normalized_signal(
+            strategy="demo_strat",
+            display_name="Demo Strategy",
+            entry_low=3013.0,
+            entry_high=3047.0,
+            stop_loss=2884.0,
+            target_price=3363.0,
+            current_price=3030.0,
+            atr=60.0,
+            rationale=["Close berada di atas SMA50"],
+            invalidation="Tutup di bawah Rp 2,880",
+            max_holding_days=10,
+            secondary_target_price=3517.0,
+        )
+        # 3000..4999 uses Rp 10 IDX tick
+        self.assertEqual(sig.entry_low, 3010.0)
+        self.assertEqual(sig.entry_high, 3050.0)
+        self.assertEqual(sig.stop_loss, 2880.0)
+        self.assertEqual(sig.target_price, 3360.0)
+        self.assertEqual(sig.secondary_target_price, 3520.0)
+        self.assertLess(sig.stop_loss, sig.entry_low)
+        self.assertGreater(sig.target_price, sig.entry_high)
+        self.assertGreater(sig.risk_reward_ratio, 1.5)
 
 
 if __name__ == "__main__":
