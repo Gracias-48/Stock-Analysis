@@ -1,0 +1,1483 @@
+{
+  "schema_version": "1.0",
+  "kind": "scanner",
+  "exported_at": "2026-12-14T17:57:20.055367+07:00",
+  "as_of": "2026-12-14",
+  "universe": "IDX80",
+  "requested": 81,
+  "usable": 81,
+  "failed": 0,
+  "illiquid": 11,
+  "hit_count": 14,
+  "hits": [
+    {
+      "ticker": "TLKM",
+      "sector": "Telco",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "reclaim_ma20"
+      ],
+      "turnover_idr": 354060925000.0,
+      "turnover_b": 354.06,
+      "vol_ratio_20d": 1.05,
+      "close": 2150.0,
+      "prev_close": 2090.0,
+      "change_pct": 2.87,
+      "rsi": 54.74,
+      "ma20": 2092.0,
+      "high20": 2180.0,
+      "run_pct": 1.96,
+      "range5_pct": 2.79
+    },
+    {
+      "ticker": "AMMN",
+      "sector": "Tambang",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "bull_flag"
+      ],
+      "turnover_idr": 111790320000.0,
+      "turnover_b": 111.79,
+      "vol_ratio_20d": 0.7,
+      "close": 3700.0,
+      "prev_close": 3650.0,
+      "change_pct": 1.37,
+      "rsi": 53.11,
+      "ma20": 3487.5,
+      "high20": 3770.0,
+      "run_pct": 15.43,
+      "range5_pct": 3.24
+    },
+    {
+      "ticker": "MBMA",
+      "sector": "Tambang",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "bull_flag"
+      ],
+      "turnover_idr": 40205412000.0,
+      "turnover_b": 40.21,
+      "vol_ratio_20d": 0.54,
+      "close": 390.0,
+      "prev_close": 390.0,
+      "change_pct": 0.0,
+      "rsi": 57.11,
+      "ma20": 366.4,
+      "high20": 404.0,
+      "run_pct": 12.22,
+      "range5_pct": 2.56
+    },
+    {
+      "ticker": "ISAT",
+      "sector": "Telco",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "reclaim_ma20"
+      ],
+      "turnover_idr": 24177884500.0,
+      "turnover_b": 24.18,
+      "vol_ratio_20d": 0.31,
+      "close": 1435.0,
+      "prev_close": 1425.0,
+      "change_pct": 0.7,
+      "rsi": 45.95,
+      "ma20": 1422.5,
+      "high20": 1510.0,
+      "run_pct": 3.68,
+      "range5_pct": 2.44
+    },
+    {
+      "ticker": "JPFA",
+      "sector": "Poultry",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold_bounce"
+      ],
+      "turnover_idr": 22734325500.0,
+      "turnover_b": 22.73,
+      "vol_ratio_20d": 0.57,
+      "close": 1355.0,
+      "prev_close": 1335.0,
+      "change_pct": 1.5,
+      "rsi": 31.37,
+      "ma20": 1435.0,
+      "high20": 1520.0,
+      "run_pct": -0.35,
+      "range5_pct": 3.69
+    },
+    {
+      "ticker": "ACES",
+      "sector": "Ritel",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "breakout_20d"
+      ],
+      "turnover_idr": 14055685200.0,
+      "turnover_b": 14.06,
+      "vol_ratio_20d": 2.44,
+      "close": 372.0,
+      "prev_close": 356.0,
+      "change_pct": 4.49,
+      "rsi": 66.11,
+      "ma20": 355.8,
+      "high20": 364.0,
+      "run_pct": 2.29,
+      "range5_pct": 5.91,
+      "strategy": "breakout_20d",
+      "strategy_display": "Breakout 20D",
+      "entry_low": 366.0,
+      "entry_high": 374.0,
+      "entry_range": "Rp 366 - Rp 374",
+      "stop_loss": 354.0,
+      "target_price": 400.0,
+      "risk_reward_ratio": 1.88,
+      "rationale": [
+        "Close +1.6% di atas High 20H (Rp 366) dengan volume 2.61x rata-rata 20H",
+        "Tren primer positif di atas SMA200 (Rp 356); ekstensi terkendali 0.62x ATR",
+        "Target bertahap 2R Rp 400 (ekstensi 3R Rp 414)"
+      ],
+      "invalidation": "Breakout gagal bertahan di atas basis Rp 366 dan menembus Stop Loss Rp 354.",
+      "max_holding_days": 15,
+      "strategy_signals": [
+        {
+          "strategy": "breakout_20d",
+          "display_name": "Breakout 20D",
+          "entry_low": 366.0,
+          "entry_high": 374.0,
+          "stop_loss": 354.0,
+          "target_price": 400.0,
+          "rationale": [
+            "Close +1.6% di atas High 20H (Rp 366) dengan volume 2.61x rata-rata 20H",
+            "Tren primer positif di atas SMA200 (Rp 356); ekstensi terkendali 0.62x ATR",
+            "Target bertahap 2R Rp 400 (ekstensi 3R Rp 414)"
+          ],
+          "invalidation": "Breakout gagal bertahan di atas basis Rp 366 dan menembus Stop Loss Rp 354.",
+          "max_holding_days": 15,
+          "entry_mid": 370.0,
+          "entry_range": "Rp 366 - Rp 374",
+          "risk_reward_ratio": 1.88,
+          "secondary_target_price": 414.0,
+          "trailing_atr_mult": null,
+          "meta": {
+            "prior_high": 366.0,
+            "base_low": 346.0,
+            "vol_ratio": 2.613,
+            "extension_atr": 0.62,
+            "atr": 9.68,
+            "use_trailing_stop": false
+          }
+        }
+      ]
+    },
+    {
+      "ticker": "PWON",
+      "sector": "Properti",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "reclaim_ma20"
+      ],
+      "turnover_idr": 10228433600.0,
+      "turnover_b": 10.23,
+      "vol_ratio_20d": 0.85,
+      "close": 308.0,
+      "prev_close": 302.0,
+      "change_pct": 1.99,
+      "rsi": 56.18,
+      "ma20": 304.9,
+      "high20": 338.0,
+      "run_pct": 6.16,
+      "range5_pct": 1.95
+    },
+    {
+      "ticker": "PANI",
+      "sector": "Properti",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold"
+      ],
+      "turnover_idr": 10076144000.0,
+      "turnover_b": 10.08,
+      "vol_ratio_20d": 0.98,
+      "close": 2510.0,
+      "prev_close": 2530.0,
+      "change_pct": -0.79,
+      "rsi": 19.0,
+      "ma20": 3242.0,
+      "high20": 3730.0,
+      "run_pct": -15.25,
+      "range5_pct": 17.13
+    },
+    {
+      "ticker": "TKIM",
+      "sector": "Pulp & Kertas",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold"
+      ],
+      "turnover_idr": 7865758000.0,
+      "turnover_b": 7.87,
+      "vol_ratio_20d": 1.15,
+      "close": 4820.0,
+      "prev_close": 4940.0,
+      "change_pct": -2.43,
+      "rsi": 23.75,
+      "ma20": 5476.75,
+      "high20": 6250.0,
+      "run_pct": -4.07,
+      "range5_pct": 11.0
+    },
+    {
+      "ticker": "CTRA",
+      "sector": "Properti",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold_bounce"
+      ],
+      "turnover_idr": 7278270000.0,
+      "turnover_b": 7.28,
+      "vol_ratio_20d": 0.32,
+      "close": 444.0,
+      "prev_close": 442.0,
+      "change_pct": 0.45,
+      "rsi": 30.43,
+      "ma20": 474.45,
+      "high20": 535.0,
+      "run_pct": -6.15,
+      "range5_pct": 3.6
+    },
+    {
+      "ticker": "INTP",
+      "sector": "Semen",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "reclaim_ma20"
+      ],
+      "turnover_idr": 6678450000.0,
+      "turnover_b": 6.68,
+      "vol_ratio_20d": 0.86,
+      "close": 6375.0,
+      "prev_close": 6175.0,
+      "change_pct": 3.24,
+      "rsi": 63.54,
+      "ma20": 6212.5,
+      "high20": 6400.0,
+      "run_pct": 2.46,
+      "range5_pct": 3.14
+    },
+    {
+      "ticker": "MTEL",
+      "sector": "Menara",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold",
+        "oversold_bounce"
+      ],
+      "turnover_idr": 4870560000.0,
+      "turnover_b": 4.87,
+      "vol_ratio_20d": 0.32,
+      "close": 240.0,
+      "prev_close": 238.0,
+      "change_pct": 0.84,
+      "rsi": 26.98,
+      "ma20": 263.7,
+      "high20": 314.0,
+      "run_pct": -7.35,
+      "range5_pct": 2.5
+    },
+    {
+      "ticker": "MAPI",
+      "sector": "Ritel",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold_bounce"
+      ],
+      "turnover_idr": 3883600000.0,
+      "turnover_b": 3.88,
+      "vol_ratio_20d": 0.78,
+      "close": 1000.0,
+      "prev_close": 995.0,
+      "change_pct": 0.5,
+      "rsi": 30.29,
+      "ma20": 1043.5,
+      "high20": 1155.0,
+      "run_pct": -4.21,
+      "range5_pct": 4.0
+    },
+    {
+      "ticker": "BSDE",
+      "sector": "Properti",
+      "bar_date": "2026-12-14",
+      "setups": [
+        "oversold"
+      ],
+      "turnover_idr": 3640441800.0,
+      "turnover_b": 3.64,
+      "vol_ratio_20d": 0.56,
+      "close": 394.0,
+      "prev_close": 396.0,
+      "change_pct": -0.51,
+      "rsi": 23.24,
+      "ma20": 442.8,
+      "high20": 486.0,
+      "run_pct": -11.69,
+      "range5_pct": 2.03
+    }
+  ],
+  "by_setup": {
+    "breakout_20d": [
+      {
+        "ticker": "ACES",
+        "sector": "Ritel",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "breakout_20d"
+        ],
+        "turnover_idr": 14055685200.0,
+        "turnover_b": 14.06,
+        "vol_ratio_20d": 2.44,
+        "close": 372.0,
+        "prev_close": 356.0,
+        "change_pct": 4.49,
+        "rsi": 66.11,
+        "ma20": 355.8,
+        "high20": 364.0,
+        "run_pct": 2.29,
+        "range5_pct": 5.91,
+        "strategy": "breakout_20d",
+        "strategy_display": "Breakout 20D",
+        "entry_low": 366.0,
+        "entry_high": 374.0,
+        "entry_range": "Rp 366 - Rp 374",
+        "stop_loss": 354.0,
+        "target_price": 400.0,
+        "risk_reward_ratio": 1.88,
+        "rationale": [
+          "Close +1.6% di atas High 20H (Rp 366) dengan volume 2.61x rata-rata 20H",
+          "Tren primer positif di atas SMA200 (Rp 356); ekstensi terkendali 0.62x ATR",
+          "Target bertahap 2R Rp 400 (ekstensi 3R Rp 414)"
+        ],
+        "invalidation": "Breakout gagal bertahan di atas basis Rp 366 dan menembus Stop Loss Rp 354.",
+        "max_holding_days": 15,
+        "strategy_signals": [
+          {
+            "strategy": "breakout_20d",
+            "display_name": "Breakout 20D",
+            "entry_low": 366.0,
+            "entry_high": 374.0,
+            "stop_loss": 354.0,
+            "target_price": 400.0,
+            "rationale": [
+              "Close +1.6% di atas High 20H (Rp 366) dengan volume 2.61x rata-rata 20H",
+              "Tren primer positif di atas SMA200 (Rp 356); ekstensi terkendali 0.62x ATR",
+              "Target bertahap 2R Rp 400 (ekstensi 3R Rp 414)"
+            ],
+            "invalidation": "Breakout gagal bertahan di atas basis Rp 366 dan menembus Stop Loss Rp 354.",
+            "max_holding_days": 15,
+            "entry_mid": 370.0,
+            "entry_range": "Rp 366 - Rp 374",
+            "risk_reward_ratio": 1.88,
+            "secondary_target_price": 414.0,
+            "trailing_atr_mult": null,
+            "meta": {
+              "prior_high": 366.0,
+              "base_low": 346.0,
+              "vol_ratio": 2.613,
+              "extension_atr": 0.62,
+              "atr": 9.68,
+              "use_trailing_stop": false
+            }
+          }
+        ]
+      }
+    ],
+    "pullback_uptrend": [],
+    "bull_flag": [
+      {
+        "ticker": "AMMN",
+        "sector": "Tambang",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "bull_flag"
+        ],
+        "turnover_idr": 111790320000.0,
+        "turnover_b": 111.79,
+        "vol_ratio_20d": 0.7,
+        "close": 3700.0,
+        "prev_close": 3650.0,
+        "change_pct": 1.37,
+        "rsi": 53.11,
+        "ma20": 3487.5,
+        "high20": 3770.0,
+        "run_pct": 15.43,
+        "range5_pct": 3.24
+      },
+      {
+        "ticker": "MBMA",
+        "sector": "Tambang",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "bull_flag"
+        ],
+        "turnover_idr": 40205412000.0,
+        "turnover_b": 40.21,
+        "vol_ratio_20d": 0.54,
+        "close": 390.0,
+        "prev_close": 390.0,
+        "change_pct": 0.0,
+        "rsi": 57.11,
+        "ma20": 366.4,
+        "high20": 404.0,
+        "run_pct": 12.22,
+        "range5_pct": 2.56
+      }
+    ],
+    "reclaim_ma20": [
+      {
+        "ticker": "TLKM",
+        "sector": "Telco",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "reclaim_ma20"
+        ],
+        "turnover_idr": 354060925000.0,
+        "turnover_b": 354.06,
+        "vol_ratio_20d": 1.05,
+        "close": 2150.0,
+        "prev_close": 2090.0,
+        "change_pct": 2.87,
+        "rsi": 54.74,
+        "ma20": 2092.0,
+        "high20": 2180.0,
+        "run_pct": 1.96,
+        "range5_pct": 2.79
+      },
+      {
+        "ticker": "ISAT",
+        "sector": "Telco",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "reclaim_ma20"
+        ],
+        "turnover_idr": 24177884500.0,
+        "turnover_b": 24.18,
+        "vol_ratio_20d": 0.31,
+        "close": 1435.0,
+        "prev_close": 1425.0,
+        "change_pct": 0.7,
+        "rsi": 45.95,
+        "ma20": 1422.5,
+        "high20": 1510.0,
+        "run_pct": 3.68,
+        "range5_pct": 2.44
+      },
+      {
+        "ticker": "PWON",
+        "sector": "Properti",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "reclaim_ma20"
+        ],
+        "turnover_idr": 10228433600.0,
+        "turnover_b": 10.23,
+        "vol_ratio_20d": 0.85,
+        "close": 308.0,
+        "prev_close": 302.0,
+        "change_pct": 1.99,
+        "rsi": 56.18,
+        "ma20": 304.9,
+        "high20": 338.0,
+        "run_pct": 6.16,
+        "range5_pct": 1.95
+      },
+      {
+        "ticker": "INTP",
+        "sector": "Semen",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "reclaim_ma20"
+        ],
+        "turnover_idr": 6678450000.0,
+        "turnover_b": 6.68,
+        "vol_ratio_20d": 0.86,
+        "close": 6375.0,
+        "prev_close": 6175.0,
+        "change_pct": 3.24,
+        "rsi": 63.54,
+        "ma20": 6212.5,
+        "high20": 6400.0,
+        "run_pct": 2.46,
+        "range5_pct": 3.14
+      }
+    ],
+    "oversold_bounce": [
+      {
+        "ticker": "JPFA",
+        "sector": "Poultry",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold_bounce"
+        ],
+        "turnover_idr": 22734325500.0,
+        "turnover_b": 22.73,
+        "vol_ratio_20d": 0.57,
+        "close": 1355.0,
+        "prev_close": 1335.0,
+        "change_pct": 1.5,
+        "rsi": 31.37,
+        "ma20": 1435.0,
+        "high20": 1520.0,
+        "run_pct": -0.35,
+        "range5_pct": 3.69
+      },
+      {
+        "ticker": "CTRA",
+        "sector": "Properti",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold_bounce"
+        ],
+        "turnover_idr": 7278270000.0,
+        "turnover_b": 7.28,
+        "vol_ratio_20d": 0.32,
+        "close": 444.0,
+        "prev_close": 442.0,
+        "change_pct": 0.45,
+        "rsi": 30.43,
+        "ma20": 474.45,
+        "high20": 535.0,
+        "run_pct": -6.15,
+        "range5_pct": 3.6
+      },
+      {
+        "ticker": "MTEL",
+        "sector": "Menara",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold",
+          "oversold_bounce"
+        ],
+        "turnover_idr": 4870560000.0,
+        "turnover_b": 4.87,
+        "vol_ratio_20d": 0.32,
+        "close": 240.0,
+        "prev_close": 238.0,
+        "change_pct": 0.84,
+        "rsi": 26.98,
+        "ma20": 263.7,
+        "high20": 314.0,
+        "run_pct": -7.35,
+        "range5_pct": 2.5
+      },
+      {
+        "ticker": "MAPI",
+        "sector": "Ritel",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold_bounce"
+        ],
+        "turnover_idr": 3883600000.0,
+        "turnover_b": 3.88,
+        "vol_ratio_20d": 0.78,
+        "close": 1000.0,
+        "prev_close": 995.0,
+        "change_pct": 0.5,
+        "rsi": 30.29,
+        "ma20": 1043.5,
+        "high20": 1155.0,
+        "run_pct": -4.21,
+        "range5_pct": 4.0
+      }
+    ],
+    "oversold": [
+      {
+        "ticker": "PANI",
+        "sector": "Properti",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold"
+        ],
+        "turnover_idr": 10076144000.0,
+        "turnover_b": 10.08,
+        "vol_ratio_20d": 0.98,
+        "close": 2510.0,
+        "prev_close": 2530.0,
+        "change_pct": -0.79,
+        "rsi": 19.0,
+        "ma20": 3242.0,
+        "high20": 3730.0,
+        "run_pct": -15.25,
+        "range5_pct": 17.13
+      },
+      {
+        "ticker": "TKIM",
+        "sector": "Pulp & Kertas",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold"
+        ],
+        "turnover_idr": 7865758000.0,
+        "turnover_b": 7.87,
+        "vol_ratio_20d": 1.15,
+        "close": 4820.0,
+        "prev_close": 4940.0,
+        "change_pct": -2.43,
+        "rsi": 23.75,
+        "ma20": 5476.75,
+        "high20": 6250.0,
+        "run_pct": -4.07,
+        "range5_pct": 11.0
+      },
+      {
+        "ticker": "MTEL",
+        "sector": "Menara",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold",
+          "oversold_bounce"
+        ],
+        "turnover_idr": 4870560000.0,
+        "turnover_b": 4.87,
+        "vol_ratio_20d": 0.32,
+        "close": 240.0,
+        "prev_close": 238.0,
+        "change_pct": 0.84,
+        "rsi": 26.98,
+        "ma20": 263.7,
+        "high20": 314.0,
+        "run_pct": -7.35,
+        "range5_pct": 2.5
+      },
+      {
+        "ticker": "BSDE",
+        "sector": "Properti",
+        "bar_date": "2026-12-14",
+        "setups": [
+          "oversold"
+        ],
+        "turnover_idr": 3640441800.0,
+        "turnover_b": 3.64,
+        "vol_ratio_20d": 0.56,
+        "close": 394.0,
+        "prev_close": 396.0,
+        "change_pct": -0.51,
+        "rsi": 23.24,
+        "ma20": 442.8,
+        "high20": 486.0,
+        "run_pct": -11.69,
+        "range5_pct": 2.03
+      }
+    ]
+  },
+  "quotes": {
+    "BBCA": {
+      "close": 5800.0,
+      "change_pct": -1.69,
+      "rsi": 49.9,
+      "ma20": 5880.0,
+      "vol_ratio_20d": 0.52,
+      "turnover_b": 509.43,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BBRI": {
+      "close": 2890.0,
+      "change_pct": -0.34,
+      "rsi": 38.09,
+      "ma20": 3054.5,
+      "vol_ratio_20d": 0.84,
+      "turnover_b": 487.17,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BMRI": {
+      "close": 3790.0,
+      "change_pct": 0.26,
+      "rsi": 38.27,
+      "ma20": 3958.0,
+      "vol_ratio_20d": 0.68,
+      "turnover_b": 338.24,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BBNI": {
+      "close": 3380.0,
+      "change_pct": -0.59,
+      "rsi": 37.21,
+      "ma20": 3578.0,
+      "vol_ratio_20d": 0.55,
+      "turnover_b": 63.29,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BRIS": {
+      "close": 1115.0,
+      "change_pct": -2.19,
+      "rsi": 43.48,
+      "ma20": 1164.5,
+      "vol_ratio_20d": 0.4,
+      "turnover_b": 23.28,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BBTN": {
+      "close": 940.0,
+      "change_pct": -0.53,
+      "rsi": 39.67,
+      "ma20": 1004.5,
+      "vol_ratio_20d": 0.43,
+      "turnover_b": 6.2,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BNGA": {
+      "close": 1595.0,
+      "change_pct": 0.0,
+      "rsi": 48.23,
+      "ma20": 1608.5,
+      "vol_ratio_20d": 0.44,
+      "turnover_b": 2.45,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "NISP": {
+      "close": 1170.0,
+      "change_pct": 0.0,
+      "rsi": 47.2,
+      "ma20": 1176.5,
+      "vol_ratio_20d": 0.55,
+      "turnover_b": 1.78,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "BDMN": {
+      "close": 4780.0,
+      "change_pct": 0.21,
+      "rsi": 50.58,
+      "ma20": 4763.0,
+      "vol_ratio_20d": 0.43,
+      "turnover_b": 2.51,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "ARTO": {
+      "close": 520.0,
+      "change_pct": -0.95,
+      "rsi": 41.61,
+      "ma20": 541.25,
+      "vol_ratio_20d": 0.7,
+      "turnover_b": 5.09,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "PNBN": {
+      "close": 745.0,
+      "change_pct": -0.67,
+      "rsi": 38.49,
+      "ma20": 778.0,
+      "vol_ratio_20d": 0.47,
+      "turnover_b": 0.69,
+      "bar_date": "2026-12-14",
+      "sector": "Perbankan"
+    },
+    "SRTG": {
+      "close": 1700.0,
+      "change_pct": 0.89,
+      "rsi": 51.29,
+      "ma20": 1686.0,
+      "vol_ratio_20d": 0.64,
+      "turnover_b": 2.06,
+      "bar_date": "2026-12-14",
+      "sector": "Investasi"
+    },
+    "ADRO": {
+      "close": 2320.0,
+      "change_pct": -1.69,
+      "rsi": 38.89,
+      "ma20": 2438.5,
+      "vol_ratio_20d": 1.14,
+      "turnover_b": 92.99,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "AADI": {
+      "close": 9075.0,
+      "change_pct": -0.55,
+      "rsi": 34.38,
+      "ma20": 9936.25,
+      "vol_ratio_20d": 0.58,
+      "turnover_b": 78.86,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "PTBA": {
+      "close": 2970.0,
+      "change_pct": -1.33,
+      "rsi": 43.17,
+      "ma20": 3041.5,
+      "vol_ratio_20d": 0.58,
+      "turnover_b": 27.12,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "ITMG": {
+      "close": 24925.0,
+      "change_pct": -0.3,
+      "rsi": 52.53,
+      "ma20": 24771.25,
+      "vol_ratio_20d": 1.13,
+      "turnover_b": 26.29,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "INDY": {
+      "close": 1455.0,
+      "change_pct": -3.96,
+      "rsi": 33.98,
+      "ma20": 1589.5,
+      "vol_ratio_20d": 0.67,
+      "turnover_b": 22.45,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "HRUM": {
+      "close": 640.0,
+      "change_pct": -1.54,
+      "rsi": 36.68,
+      "ma20": 666.5,
+      "vol_ratio_20d": 0.58,
+      "turnover_b": 2.87,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "MEDC": {
+      "close": 1155.0,
+      "change_pct": -2.53,
+      "rsi": 38.54,
+      "ma20": 1215.75,
+      "vol_ratio_20d": 0.9,
+      "turnover_b": 52.56,
+      "bar_date": "2026-12-14",
+      "sector": "Migas"
+    },
+    "AKRA": {
+      "close": 1200.0,
+      "change_pct": -3.61,
+      "rsi": 36.77,
+      "ma20": 1261.75,
+      "vol_ratio_20d": 1.96,
+      "turnover_b": 48.48,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "PGAS": {
+      "close": 1580.0,
+      "change_pct": 0.32,
+      "rsi": 56.79,
+      "ma20": 1566.5,
+      "vol_ratio_20d": 0.63,
+      "turnover_b": 27.56,
+      "bar_date": "2026-12-14",
+      "sector": "Gas & Infra"
+    },
+    "PGEO": {
+      "close": 860.0,
+      "change_pct": 1.18,
+      "rsi": 41.84,
+      "ma20": 875.5,
+      "vol_ratio_20d": 0.38,
+      "turnover_b": 4.47,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "BREN": {
+      "close": 2800.0,
+      "change_pct": -0.71,
+      "rsi": 59.88,
+      "ma20": 2522.5,
+      "vol_ratio_20d": 1.02,
+      "turnover_b": 106.53,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "CUAN": {
+      "close": 322.0,
+      "change_pct": -3.01,
+      "rsi": 34.56,
+      "ma20": 364.2,
+      "vol_ratio_20d": 0.45,
+      "turnover_b": 32.7,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "RAJA": {
+      "close": 440.0,
+      "change_pct": 1.38,
+      "rsi": 45.21,
+      "ma20": 453.55,
+      "vol_ratio_20d": 0.56,
+      "turnover_b": 30.09,
+      "bar_date": "2026-12-14",
+      "sector": "Migas"
+    },
+    "ELSA": {
+      "close": 590.0,
+      "change_pct": -3.28,
+      "rsi": 41.31,
+      "ma20": 610.5,
+      "vol_ratio_20d": 1.03,
+      "turnover_b": 6.52,
+      "bar_date": "2026-12-14",
+      "sector": "Migas"
+    },
+    "BUMI": {
+      "close": 135.0,
+      "change_pct": -2.88,
+      "rsi": 47.03,
+      "ma20": 136.95,
+      "vol_ratio_20d": 0.46,
+      "turnover_b": 160.4,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "DEWA": {
+      "close": 260.0,
+      "change_pct": -0.76,
+      "rsi": 49.59,
+      "ma20": 255.0,
+      "vol_ratio_20d": 0.52,
+      "turnover_b": 83.87,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "DSSA": {
+      "close": 535.0,
+      "change_pct": -1.83,
+      "rsi": 31.85,
+      "ma20": 607.25,
+      "vol_ratio_20d": 0.5,
+      "turnover_b": 16.52,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "TOBA": {
+      "close": 352.0,
+      "change_pct": -2.22,
+      "rsi": 41.52,
+      "ma20": 376.9,
+      "vol_ratio_20d": 0.21,
+      "turnover_b": 3.15,
+      "bar_date": "2026-12-14",
+      "sector": "Energi"
+    },
+    "ENRG": {
+      "close": 595.0,
+      "change_pct": -4.03,
+      "rsi": 41.21,
+      "ma20": 621.0,
+      "vol_ratio_20d": 0.66,
+      "turnover_b": 50.9,
+      "bar_date": "2026-12-14",
+      "sector": "Migas"
+    },
+    "ANTM": {
+      "close": 2620.0,
+      "change_pct": -3.32,
+      "rsi": 40.83,
+      "ma20": 2705.5,
+      "vol_ratio_20d": 1.08,
+      "turnover_b": 142.69,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "MDKA": {
+      "close": 1885.0,
+      "change_pct": -4.56,
+      "rsi": 41.48,
+      "ma20": 1921.0,
+      "vol_ratio_20d": 0.67,
+      "turnover_b": 49.35,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "INCO": {
+      "close": 3520.0,
+      "change_pct": -1.12,
+      "rsi": 46.55,
+      "ma20": 3535.0,
+      "vol_ratio_20d": 0.71,
+      "turnover_b": 33.73,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "AMMN": {
+      "close": 3700.0,
+      "change_pct": 1.37,
+      "rsi": 53.11,
+      "ma20": 3487.5,
+      "vol_ratio_20d": 0.7,
+      "turnover_b": 111.79,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "MBMA": {
+      "close": 390.0,
+      "change_pct": 0.0,
+      "rsi": 57.11,
+      "ma20": 366.4,
+      "vol_ratio_20d": 0.54,
+      "turnover_b": 40.21,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "NCKL": {
+      "close": 700.0,
+      "change_pct": -0.71,
+      "rsi": 42.3,
+      "ma20": 714.25,
+      "vol_ratio_20d": 0.68,
+      "turnover_b": 17.77,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "TINS": {
+      "close": 2980.0,
+      "change_pct": -4.49,
+      "rsi": 37.34,
+      "ma20": 3138.5,
+      "vol_ratio_20d": 0.63,
+      "turnover_b": 77.77,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "BRMS": {
+      "close": 252.0,
+      "change_pct": -5.97,
+      "rsi": 33.68,
+      "ma20": 296.0,
+      "vol_ratio_20d": 0.95,
+      "turnover_b": 277.87,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "PSAB": {
+      "close": 364.0,
+      "change_pct": -4.71,
+      "rsi": 32.58,
+      "ma20": 395.4,
+      "vol_ratio_20d": 1.17,
+      "turnover_b": 30.06,
+      "bar_date": "2026-12-14",
+      "sector": "Tambang"
+    },
+    "UNTR": {
+      "close": 25150.0,
+      "change_pct": -1.85,
+      "rsi": 56.05,
+      "ma20": 24391.25,
+      "vol_ratio_20d": 0.6,
+      "turnover_b": 37.73,
+      "bar_date": "2026-12-14",
+      "sector": "Alat Berat"
+    },
+    "TPIA": {
+      "close": 1160.0,
+      "change_pct": -1.28,
+      "rsi": 38.1,
+      "ma20": 1267.5,
+      "vol_ratio_20d": 0.64,
+      "turnover_b": 73.77,
+      "bar_date": "2026-12-14",
+      "sector": "Petrokimia"
+    },
+    "BRPT": {
+      "close": 630.0,
+      "change_pct": 4.13,
+      "rsi": 34.75,
+      "ma20": 696.5,
+      "vol_ratio_20d": 0.91,
+      "turnover_b": 284.09,
+      "bar_date": "2026-12-14",
+      "sector": "Petrokimia"
+    },
+    "ESSA": {
+      "close": 486.0,
+      "change_pct": -1.62,
+      "rsi": 39.22,
+      "ma20": 510.15,
+      "vol_ratio_20d": 0.96,
+      "turnover_b": 18.18,
+      "bar_date": "2026-12-14",
+      "sector": "Petrokimia"
+    },
+    "INKP": {
+      "close": 5925.0,
+      "change_pct": -2.07,
+      "rsi": 31.76,
+      "ma20": 6285.0,
+      "vol_ratio_20d": 0.44,
+      "turnover_b": 6.91,
+      "bar_date": "2026-12-14",
+      "sector": "Pulp & Kertas"
+    },
+    "TKIM": {
+      "close": 4820.0,
+      "change_pct": -2.43,
+      "rsi": 23.75,
+      "ma20": 5476.75,
+      "vol_ratio_20d": 1.15,
+      "turnover_b": 7.87,
+      "bar_date": "2026-12-14",
+      "sector": "Pulp & Kertas"
+    },
+    "TLKM": {
+      "close": 2150.0,
+      "change_pct": 2.87,
+      "rsi": 54.74,
+      "ma20": 2092.0,
+      "vol_ratio_20d": 1.05,
+      "turnover_b": 354.06,
+      "bar_date": "2026-12-14",
+      "sector": "Telco"
+    },
+    "ISAT": {
+      "close": 1435.0,
+      "change_pct": 0.7,
+      "rsi": 45.95,
+      "ma20": 1422.5,
+      "vol_ratio_20d": 0.31,
+      "turnover_b": 24.18,
+      "bar_date": "2026-12-14",
+      "sector": "Telco"
+    },
+    "EXCL": {
+      "close": 1880.0,
+      "change_pct": 0.53,
+      "rsi": 59.3,
+      "ma20": 1778.75,
+      "vol_ratio_20d": 0.44,
+      "turnover_b": 19.59,
+      "bar_date": "2026-12-14",
+      "sector": "Telco"
+    },
+    "MTEL": {
+      "close": 240.0,
+      "change_pct": 0.84,
+      "rsi": 26.98,
+      "ma20": 263.7,
+      "vol_ratio_20d": 0.32,
+      "turnover_b": 4.87,
+      "bar_date": "2026-12-14",
+      "sector": "Menara"
+    },
+    "TOWR": {
+      "close": 364.0,
+      "change_pct": 2.25,
+      "rsi": 43.8,
+      "ma20": 374.2,
+      "vol_ratio_20d": 0.29,
+      "turnover_b": 2.66,
+      "bar_date": "2026-12-14",
+      "sector": "Menara"
+    },
+    "TBIG": {
+      "close": 1490.0,
+      "change_pct": 1.71,
+      "rsi": 82.97,
+      "ma20": 1327.25,
+      "vol_ratio_20d": 0.67,
+      "turnover_b": 0.46,
+      "bar_date": "2026-12-14",
+      "sector": "Menara"
+    },
+    "JSMR": {
+      "close": 2850.0,
+      "change_pct": 2.89,
+      "rsi": 64.96,
+      "ma20": 2630.0,
+      "vol_ratio_20d": 1.01,
+      "turnover_b": 25.52,
+      "bar_date": "2026-12-14",
+      "sector": "Infrastruktur"
+    },
+    "ICBP": {
+      "close": 7225.0,
+      "change_pct": 0.35,
+      "rsi": 63.03,
+      "ma20": 7132.5,
+      "vol_ratio_20d": 0.53,
+      "turnover_b": 16.1,
+      "bar_date": "2026-12-14",
+      "sector": "Konsumer"
+    },
+    "INDF": {
+      "close": 7550.0,
+      "change_pct": 0.0,
+      "rsi": 65.4,
+      "ma20": 7291.25,
+      "vol_ratio_20d": 0.28,
+      "turnover_b": 15.02,
+      "bar_date": "2026-12-14",
+      "sector": "Konsumer"
+    },
+    "MYOR": {
+      "close": 1530.0,
+      "change_pct": 0.66,
+      "rsi": 56.92,
+      "ma20": 1510.5,
+      "vol_ratio_20d": 0.67,
+      "turnover_b": 5.75,
+      "bar_date": "2026-12-14",
+      "sector": "Konsumer"
+    },
+    "UNVR": {
+      "close": 1530.0,
+      "change_pct": -2.24,
+      "rsi": 42.42,
+      "ma20": 1600.25,
+      "vol_ratio_20d": 0.7,
+      "turnover_b": 21.41,
+      "bar_date": "2026-12-14",
+      "sector": "Konsumer"
+    },
+    "KLBF": {
+      "close": 800.0,
+      "change_pct": 1.27,
+      "rsi": 58.18,
+      "ma20": 790.5,
+      "vol_ratio_20d": 1.3,
+      "turnover_b": 33.12,
+      "bar_date": "2026-12-14",
+      "sector": "Kesehatan"
+    },
+    "SIDO": {
+      "close": 344.0,
+      "change_pct": 0.0,
+      "rsi": 55.31,
+      "ma20": 340.5,
+      "vol_ratio_20d": 0.77,
+      "turnover_b": 3.43,
+      "bar_date": "2026-12-14",
+      "sector": "Kesehatan"
+    },
+    "MIKA": {
+      "close": 1425.0,
+      "change_pct": 2.15,
+      "rsi": 49.09,
+      "ma20": 1441.75,
+      "vol_ratio_20d": 0.22,
+      "turnover_b": 0.83,
+      "bar_date": "2026-12-14",
+      "sector": "Kesehatan"
+    },
+    "HEAL": {
+      "close": 482.0,
+      "change_pct": -0.41,
+      "rsi": 48.07,
+      "ma20": 481.55,
+      "vol_ratio_20d": 0.56,
+      "turnover_b": 3.0,
+      "bar_date": "2026-12-14",
+      "sector": "Kesehatan"
+    },
+    "SILO": {
+      "close": 1495.0,
+      "change_pct": -2.61,
+      "rsi": 34.26,
+      "ma20": 1579.0,
+      "vol_ratio_20d": 0.21,
+      "turnover_b": 0.32,
+      "bar_date": "2026-12-14",
+      "sector": "Kesehatan"
+    },
+    "AMRT": {
+      "close": 1050.0,
+      "change_pct": 0.96,
+      "rsi": 50.61,
+      "ma20": 1053.75,
+      "vol_ratio_20d": 0.21,
+      "turnover_b": 8.62,
+      "bar_date": "2026-12-14",
+      "sector": "Ritel"
+    },
+    "ACES": {
+      "close": 372.0,
+      "change_pct": 4.49,
+      "rsi": 66.11,
+      "ma20": 355.8,
+      "vol_ratio_20d": 2.44,
+      "turnover_b": 14.06,
+      "bar_date": "2026-12-14",
+      "sector": "Ritel"
+    },
+    "MAPI": {
+      "close": 1000.0,
+      "change_pct": 0.5,
+      "rsi": 30.29,
+      "ma20": 1043.5,
+      "vol_ratio_20d": 0.78,
+      "turnover_b": 3.88,
+      "bar_date": "2026-12-14",
+      "sector": "Ritel"
+    },
+    "MAPA": {
+      "close": 625.0,
+      "change_pct": -0.79,
+      "rsi": 53.25,
+      "ma20": 622.0,
+      "vol_ratio_20d": 1.12,
+      "turnover_b": 12.43,
+      "bar_date": "2026-12-14",
+      "sector": "Ritel"
+    },
+    "ERAA": {
+      "close": 490.0,
+      "change_pct": 0.41,
+      "rsi": 42.05,
+      "ma20": 515.65,
+      "vol_ratio_20d": 0.81,
+      "turnover_b": 14.51,
+      "bar_date": "2026-12-14",
+      "sector": "Ritel"
+    },
+    "CPIN": {
+      "close": 2250.0,
+      "change_pct": 0.45,
+      "rsi": 35.83,
+      "ma20": 2327.0,
+      "vol_ratio_20d": 0.73,
+      "turnover_b": 27.41,
+      "bar_date": "2026-12-14",
+      "sector": "Poultry"
+    },
+    "JPFA": {
+      "close": 1355.0,
+      "change_pct": 1.5,
+      "rsi": 31.37,
+      "ma20": 1435.0,
+      "vol_ratio_20d": 0.57,
+      "turnover_b": 22.73,
+      "bar_date": "2026-12-14",
+      "sector": "Poultry"
+    },
+    "ASII": {
+      "close": 5550.0,
+      "change_pct": 0.45,
+      "rsi": 52.9,
+      "ma20": 5600.0,
+      "vol_ratio_20d": 0.8,
+      "turnover_b": 186.3,
+      "bar_date": "2026-12-14",
+      "sector": "Otomotif"
+    },
+    "SMGR": {
+      "close": 1510.0,
+      "change_pct": 0.67,
+      "rsi": 46.26,
+      "ma20": 1570.5,
+      "vol_ratio_20d": 0.46,
+      "turnover_b": 6.0,
+      "bar_date": "2026-12-14",
+      "sector": "Semen"
+    },
+    "INTP": {
+      "close": 6375.0,
+      "change_pct": 3.24,
+      "rsi": 63.54,
+      "ma20": 6212.5,
+      "vol_ratio_20d": 0.86,
+      "turnover_b": 6.68,
+      "bar_date": "2026-12-14",
+      "sector": "Semen"
+    },
+    "CTRA": {
+      "close": 444.0,
+      "change_pct": 0.45,
+      "rsi": 30.43,
+      "ma20": 474.45,
+      "vol_ratio_20d": 0.32,
+      "turnover_b": 7.28,
+      "bar_date": "2026-12-14",
+      "sector": "Properti"
+    },
+    "BSDE": {
+      "close": 394.0,
+      "change_pct": -0.51,
+      "rsi": 23.24,
+      "ma20": 442.8,
+      "vol_ratio_20d": 0.56,
+      "turnover_b": 3.64,
+      "bar_date": "2026-12-14",
+      "sector": "Properti"
+    },
+    "PWON": {
+      "close": 308.0,
+      "change_pct": 1.99,
+      "rsi": 56.18,
+      "ma20": 304.9,
+      "vol_ratio_20d": 0.85,
+      "turnover_b": 10.23,
+      "bar_date": "2026-12-14",
+      "sector": "Properti"
+    },
+    "SMRA": {
+      "close": 254.0,
+      "change_pct": -1.55,
+      "rsi": 39.78,
+      "ma20": 274.6,
+      "vol_ratio_20d": 0.14,
+      "turnover_b": 0.55,
+      "bar_date": "2026-12-14",
+      "sector": "Properti"
+    },
+    "PANI": {
+      "close": 2510.0,
+      "change_pct": -0.79,
+      "rsi": 19.0,
+      "ma20": 3242.0,
+      "vol_ratio_20d": 0.98,
+      "turnover_b": 10.08,
+      "bar_date": "2026-12-14",
+      "sector": "Properti"
+    },
+    "GOTO": {
+      "close": 24.0,
+      "change_pct": -4.0,
+      "rsi": 30.59,
+      "ma20": 26.3,
+      "vol_ratio_20d": 0.05,
+      "turnover_b": 5.08,
+      "bar_date": "2026-12-14",
+      "sector": "Teknologi"
+    },
+    "BUKA": {
+      "close": 98.0,
+      "change_pct": 0.0,
+      "rsi": 31.72,
+      "ma20": 111.7,
+      "vol_ratio_20d": 0.59,
+      "turnover_b": 2.81,
+      "bar_date": "2026-12-14",
+      "sector": "Teknologi"
+    },
+    "EMTK": {
+      "close": 242.0,
+      "change_pct": 0.0,
+      "rsi": 30.95,
+      "ma20": 271.2,
+      "vol_ratio_20d": 0.31,
+      "turnover_b": 5.77,
+      "bar_date": "2026-12-14",
+      "sector": "Media & Tech"
+    },
+    "SCMA": {
+      "close": 130.0,
+      "change_pct": -0.76,
+      "rsi": 37.03,
+      "ma20": 137.65,
+      "vol_ratio_20d": 0.76,
+      "turnover_b": 3.41,
+      "bar_date": "2026-12-14",
+      "sector": "Media"
+    }
+  }
+}
