@@ -27,6 +27,7 @@ import idx_quant as iq  # noqa: E402
 import idx_scanner as isc  # noqa: E402
 import paper_ledger as pl  # noqa: E402
 import pandas as pd  # noqa: E402
+import strategies as st_mod  # noqa: E402
 import strategies.base as sb  # noqa: E402
 import strategies.levels as sl  # noqa: E402
 
@@ -1198,6 +1199,169 @@ class StrategyFrameworkAndLevelsTest(unittest.TestCase):
         self.assertLess(sig.stop_loss, sig.entry_low)
         self.assertGreater(sig.target_price, sig.entry_high)
         self.assertGreater(sig.risk_reward_ratio, 1.5)
+
+
+class StrategiesTest(unittest.TestCase):
+    @staticmethod
+    def _build_pullback_series(vol_last: float = 550_000.0, overheated: bool = False, downtrend: bool = False) -> pd.DataFrame:
+        # Build 235 daily bars: gentle steady climb then clear swing peak & swing low then controlled pullback to SMA20/SMA50
+        n = 235
+        dates = pd.date_range("2025-11-01", periods=n, freq="B")
+        closes: list[float] = []
+        highs: list[float] = []
+        lows: list[float] = []
+        vols: list[float] = []
+        for i in range(n):
+            if downtrend and i >= 190:
+                c = 1520.0 - (i - 190) * 14.0
+            elif i < 185:
+                c = 1000.0 + i * 2.5
+            elif i < 205:
+                # Higher low pivot at idx 200 (~1500, Low=1485)
+                offset = {198: 55, 199: 48, 200: 40, 201: 49, 202: 58}.get(i, (i - 185) * 3.5)
+                c = 1460.0 + offset
+            elif i < 224:
+                # Rally to clear higher swing high around idx 218 (~1760)
+                if i <= 218:
+                    c = 1515.0 + (i - 205) * 19.0
+                else:
+                    c = 1762.0 - (i - 218) * 24.0
+            else:
+                # Controlled pullback into SMA20/SMA50 zone (~1570..1615) with RSI 40..55
+                if overheated:
+                    c = 1650.0 + (i - 224) * 20.0
+                else:
+                    step = [1655.0, 1645.0, 1635.0, 1626.0, 1618.0, 1612.0, 1607.0, 1603.0, 1600.0, 1598.0, 1597.0]
+                    c = step[i - 224]
+
+            spread = 10.0
+            closes.append(c)
+            hi = c + (20.0 if i == 218 else spread)
+            lo = c - (15.0 if i == 200 else spread)
+            highs.append(hi)
+            lows.append(lo)
+            vols.append(vol_last if i >= n - 4 else 1_000_000.0)
+
+        return pd.DataFrame(
+            {
+                "Date": dates.strftime("%Y-%m-%d"),
+                "Open": closes,
+                "High": highs,
+                "Low": lows,
+                "Close": closes,
+                "Volume": vols,
+            }
+        )
+
+    @staticmethod
+    def _build_breakout_series(
+        last_close: float = 2030.0,
+        last_vol: float = 2_200_000.0,
+        below_sma200: bool = False,
+    ) -> pd.DataFrame:
+        n = 230
+        dates = pd.date_range("2025-11-01", periods=n, freq="B")
+        closes: list[float] = []
+        highs: list[float] = []
+        lows: list[float] = []
+        vols: list[float] = []
+        for i in range(n):
+            if below_sma200 and i >= 180:
+                c = 1600.0 - (i - 180) * 6.0
+            elif i < 209:
+                c = 1400.0 + i * 2.8
+            elif i < n - 1:
+                # 20-day tight consolidation base around 1965..2005 (prior 20D high = 2015)
+                c = 1985.0 + (i % 4) * 5.0
+            else:
+                c = last_close
+
+            if below_sma200 and i == n - 1:
+                c = last_close
+
+            closes.append(c)
+            if 209 <= i < n - 1:
+                highs.append(2015.0 if i == 220 else 2005.0)
+                lows.append(1965.0)
+            else:
+                highs.append(c + 15.0)
+                lows.append(c - 15.0)
+            vols.append(last_vol if i == n - 1 else 1_000_000.0)
+
+        return pd.DataFrame(
+            {
+                "Date": dates.strftime("%Y-%m-%d"),
+                "Open": closes,
+                "High": highs,
+                "Low": lows,
+                "Close": closes,
+                "Volume": vols,
+            }
+        )
+
+    def test_pullback_in_uptrend_fires_and_respects_filters(self) -> None:
+        strat = st_mod.PullbackInUptrend()
+        df_ok = self._build_pullback_series(vol_last=550_000.0)
+        sig = strat.evaluate(df_ok)
+        self.assertIsNotNone(sig)
+        assert sig is not None
+        self.assertEqual(sig.strategy, "pullback_uptrend")
+        self.assertLess(sig.stop_loss, sig.entry_low)
+        self.assertLessEqual(sig.entry_low, sig.entry_high)
+        self.assertGreater(sig.target_price, sig.entry_high)
+        self.assertGreaterEqual(sig.risk_reward_ratio, strat.params.min_rr)
+        self.assertEqual(int(sig.stop_loss) % iq.idx_tick_size(sig.stop_loss), 0)
+        self.assertEqual(int(sig.target_price) % iq.idx_tick_size(sig.target_price), 0)
+        self.assertGreaterEqual(len(sig.rationale), 3)
+        self.assertIn("SMA50", sig.invalidation)
+
+        # Heavy volume pullback must NOT trigger
+        self.assertIsNone(strat.evaluate(self._build_pullback_series(vol_last=2_400_000.0)))
+        # Overheated RSI must NOT trigger
+        self.assertIsNone(strat.evaluate(self._build_pullback_series(vol_last=550_000.0, overheated=True)))
+        # Downtrend below SMA200 must NOT trigger
+        self.assertIsNone(strat.evaluate(self._build_pullback_series(vol_last=550_000.0, downtrend=True)))
+
+    def test_breakout_20d_fires_rejects_extension_and_supports_trailing(self) -> None:
+        strat = st_mod.Breakout20D()
+        df_ok = self._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
+        sig = strat.evaluate(df_ok)
+        self.assertIsNotNone(sig)
+        assert sig is not None
+        self.assertEqual(sig.strategy, "breakout_20d")
+        self.assertLess(sig.stop_loss, sig.entry_low)
+        self.assertGreater(sig.target_price, sig.entry_high)
+        self.assertIsNotNone(sig.secondary_target_price)
+        self.assertGreaterEqual(sig.secondary_target_price, sig.target_price)
+        self.assertIsNone(sig.trailing_atr_mult)
+        self.assertEqual(int(sig.entry_low) % iq.idx_tick_size(sig.entry_low), 0)
+
+        # Trailing mode targets 3R and carries trailing_atr_mult
+        strat_trail = st_mod.Breakout20D(st_mod.BreakoutParams(use_trailing_stop=True, trailing_atr_mult=2.5))
+        sig_trail = strat_trail.evaluate(df_ok)
+        self.assertIsNotNone(sig_trail)
+        assert sig_trail is not None
+        self.assertEqual(sig_trail.trailing_atr_mult, 2.5)
+        self.assertGreaterEqual(sig_trail.target_price, sig.target_price)
+
+        # Extended breakout (> 1.0 ATR above prior 20D high) -> rejected
+        self.assertIsNone(strat.evaluate(self._build_breakout_series(last_close=2250.0, last_vol=2_500_000.0)))
+        # Low volume breakout (< 1.5x avg) -> rejected
+        self.assertIsNone(strat.evaluate(self._build_breakout_series(last_close=2030.0, last_vol=1_100_000.0)))
+        # Below SMA200 -> rejected
+        self.assertIsNone(strat.evaluate(self._build_breakout_series(last_close=1350.0, last_vol=2_500_000.0, below_sma200=True)))
+
+        # Zero-lookahead check: past bar signal stays identical when future bars are altered
+        prep_a = strat.prepare_indicators(df_ok.iloc[:-1].copy())
+        # Append a massive crash bar after index len-2 -> signal at len-2 is untouched
+        df_future = pd.concat([df_ok.iloc[:-1], df_ok.iloc[-1:]], ignore_index=True)
+        df_future.loc[len(df_future) - 1, ["Open", "High", "Low", "Close", "Volume"]] = [500.0, 505.0, 490.0, 495.0, 99_000_000.0]
+        prep_b = strat.prepare_indicators(df_future)
+        self.assertEqual(strat.evaluate_at(prep_a, len(prep_a) - 1), strat.evaluate_at(prep_b, len(prep_a) - 1))
+
+        self.assertEqual(len(st_mod.get_registered_strategies()), 2)
+        self.assertEqual(st_mod.resolve_strategies("pullback")[0].name, "pullback_uptrend")
+        self.assertEqual(st_mod.resolve_strategies("breakout")[0].name, "breakout_20d")
 
 
 if __name__ == "__main__":
