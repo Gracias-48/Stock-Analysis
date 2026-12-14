@@ -36,6 +36,7 @@ import yfinance as yf
 
 from export_state import export_scanner_state
 from idx_quant import build_dashboard_reply_markup, is_num, send_telegram
+from strategies import get_registered_strategies
 
 WIB = timezone(timedelta(hours=7), name="WIB")
 
@@ -92,7 +93,8 @@ LQ45_SUBSET: list[str] = [
 ]
 
 SETUP_LABELS: dict[str, tuple[str, str]] = {
-    "breakout_20d": ("🚀", "20D Closing Breakout"),
+    "breakout_20d": ("🚀", "Breakout 20D (Strategy)"),
+    "pullback_uptrend": ("🎯", "Pullback in Uptrend (Strategy)"),
     "bull_flag": ("🚩", "Bull Flag Consolidation"),
     "reclaim_ma20": ("📈", "Reclaim SMA(20)"),
     "oversold_bounce": ("🔄", "Oversold Bounce (RSI < 30 → Hijau)"),
@@ -225,6 +227,29 @@ def scan_frames(
         bar_date = idx_last.strftime("%Y-%m-%d") if hasattr(idx_last, "strftime") else str(idx_last)[:10]
 
         tags, metrics = find_setups(closes)
+        strategy_signals: list[dict[str, Any]] = []
+        has_ohlc = {"Open", "High", "Low", "Close"}.issubset(clean.columns)
+        if has_ohlc:
+            for strat in get_registered_strategies():
+                sig = strat.evaluate(clean)
+                if sig is not None:
+                    strategy_signals.append(sig.to_dict())
+
+            if len(clean) >= 200:
+                # Drive strategy tags exclusively from strategy modules when 200+ OHLCV bars exist
+                tags = [t for t in tags if t not in {"breakout_20d", "pullback_uptrend"}]
+                for s_sig in strategy_signals:
+                    s_name = str(s_sig.get("strategy") or "")
+                    if s_name and s_name not in tags:
+                        tags.insert(0, s_name)
+            else:
+                for s_sig in strategy_signals:
+                    s_name = str(s_sig.get("strategy") or "")
+                    if s_name and s_name not in tags:
+                        tags.append(s_name)
+
+        primary_sig = max(strategy_signals, key=lambda s: float(s.get("risk_reward_ratio") or 0.0)) if strategy_signals else None
+
         quotes[ticker] = {
             "close": last_close,
             "change_pct": metrics.get("change_pct"),
@@ -244,7 +269,7 @@ def scan_frames(
             latest_date = bar_date
 
         if tags:
-            hits.append({
+            hit_obj: dict[str, Any] = {
                 "ticker": ticker,
                 "sector": sectors.get(ticker, "Lainnya"),
                 "bar_date": bar_date,
@@ -253,7 +278,23 @@ def scan_frames(
                 "turnover_b": round(last_turnover / 1e9, 2),
                 "vol_ratio_20d": vol_ratio,
                 **metrics,
-            })
+            }
+            if primary_sig:
+                hit_obj.update({
+                    "strategy": primary_sig.get("strategy"),
+                    "strategy_display": primary_sig.get("display_name"),
+                    "entry_low": primary_sig.get("entry_low"),
+                    "entry_high": primary_sig.get("entry_high"),
+                    "entry_range": primary_sig.get("entry_range"),
+                    "stop_loss": primary_sig.get("stop_loss"),
+                    "target_price": primary_sig.get("target_price"),
+                    "risk_reward_ratio": primary_sig.get("risk_reward_ratio"),
+                    "rationale": list(primary_sig.get("rationale") or []),
+                    "invalidation": primary_sig.get("invalidation"),
+                    "max_holding_days": primary_sig.get("max_holding_days"),
+                    "strategy_signals": strategy_signals,
+                })
+            hits.append(hit_obj)
 
     hits.sort(key=lambda h: h["turnover_idr"], reverse=True)
     grouped: dict[str, list[dict[str, Any]]] = {k: [] for k in SETUP_LABELS}
@@ -314,11 +355,12 @@ def scan_idx_market(
     symbols: list[str] | None = None,
     min_price: float = 100.0,
     min_turnover_idr: float = 5_000_000_000.0,
+    period: str = "2y",
 ) -> dict[str, Any]:
-    """Fetch 3mo daily data via batch yf.download and run rule-based IDX scanner."""
+    """Fetch 2y daily data via batch yf.download and run rule-based IDX scanner."""
     target_tickers = resolve_universe_tickers(universe=universe, symbols=symbols)
     log.info("Scanning %d IDX stocks (%s)...", len(target_tickers), universe.upper())
-    frames = download_idx_frames(target_tickers, period="3mo")
+    frames = download_idx_frames(target_tickers, period=period)
 
     result = scan_frames(
         frames,
@@ -363,6 +405,21 @@ def format_scanner_telegram(scan_result: dict[str, Any], max_per_setup: int = 5)
                 lines.append(
                     f"• *{h['ticker']}* [{h['sector']}] Rp {h['close']:,.0f} ({h['change_pct']:+.2f}%) — {meta}"
                 )
+                strat_hit = None
+                for cand in (h.get("strategy_signals") or []):
+                    if cand.get("strategy") == key:
+                        strat_hit = cand
+                        break
+                if strat_hit is None and h.get("entry_range") and h.get("stop_loss") and h.get("target_price"):
+                    strat_hit = h
+                if strat_hit and strat_hit.get("entry_range"):
+                    rr_s = strat_hit.get("risk_reward_ratio")
+                    rr_txt = f" (R:R 1:{float(rr_s):.2f})" if is_num(rr_s) else ""
+                    s_disp = strat_hit.get("display_name") or strat_hit.get("strategy_display") or title
+                    lines.append(
+                        f"  ↳ _{s_disp}:_ Entry {strat_hit['entry_range']} | "
+                        f"SL Rp {float(strat_hit['stop_loss']):,.0f} | TP Rp {float(strat_hit['target_price']):,.0f}{rr_txt}"
+                    )
             if len(items) > max_per_setup:
                 lines.append(f"  _+{len(items) - max_per_setup} emiten lain tersedia_")
             lines.append("")
@@ -388,7 +445,10 @@ def format_scanner_prompt_block(scan_result: dict[str, Any], max_per_setup: int 
         snippets = []
         for h in items[:max_per_setup]:
             vol = f", Vol {h['vol_ratio_20d']:.1f}x" if is_num(h.get("vol_ratio_20d")) else ""
-            snippets.append(f"{h['ticker']} ({h['sector']}, Rp {h['close']:,.0f}, {h['change_pct']:+.2f}%{vol})")
+            lvl = ""
+            if h.get("entry_range") and is_num(h.get("stop_loss")) and is_num(h.get("target_price")):
+                lvl = f", Entry {h['entry_range']}, SL Rp {float(h['stop_loss']):,.0f}, TP Rp {float(h['target_price']):,.0f}"
+            snippets.append(f"{h['ticker']} ({h['sector']}, Rp {h['close']:,.0f}, {h['change_pct']:+.2f}%{vol}{lvl})")
         lines.append(f"- {title}: " + "; ".join(snippets))
     return "\n".join(lines)
 

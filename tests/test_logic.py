@@ -517,6 +517,39 @@ class IdxScannerTest(unittest.TestCase):
         self.assertEqual(out["hits"][0]["ticker"], "BBRI")
         self.assertIn("breakout_20d", out["hits"][0]["setups"])
 
+    def test_scan_frames_attaches_strategy_levels_and_formats_telegram(self) -> None:
+        df_brk = StrategiesTest._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0).copy()
+        df_brk["Volume"] = 10_000_000.0
+        df_brk.loc[df_brk.index[-1], "Volume"] = 22_000_000.0
+
+        df_pb = StrategiesTest._build_pullback_series(vol_last=5_500_000.0).copy()
+        df_pb.loc[df_pb.index[:-4], "Volume"] = 10_000_000.0
+
+        out = isc.scan_frames(
+            {"BBCA": df_brk, "BBRI": df_pb},
+            sector_map={"BBCA": "Perbankan", "BBRI": "Perbankan"},
+            min_price=100.0,
+            min_turnover_idr=5_000_000_000.0,
+        )
+        by_ticker = {h["ticker"]: h for h in out["hits"]}
+        self.assertIn("BBCA", by_ticker)
+        self.assertIn("BBRI", by_ticker)
+        self.assertIn("breakout_20d", by_ticker["BBCA"]["setups"])
+        self.assertIn("pullback_uptrend", by_ticker["BBRI"]["setups"])
+        self.assertGreater(by_ticker["BBCA"]["target_price"], by_ticker["BBCA"]["entry_high"])
+        self.assertLess(by_ticker["BBRI"]["stop_loss"], by_ticker["BBRI"]["entry_low"])
+
+        tg_msg = isc.format_scanner_telegram(out)
+        self.assertIn("Entry", tg_msg)
+        self.assertIn("SL Rp", tg_msg)
+        self.assertIn("TP Rp", tg_msg)
+
+        rows = dl.normalize_scanner_rows(out)
+        row_bbri = [r for r in rows if r["Ticker"] == "BBRI"][0]
+        self.assertNotEqual(row_bbri["Entry Zone"], "-")
+        self.assertIsNotNone(row_bbri["Stop Loss"])
+        self.assertIsNotNone(row_bbri["Target (TP)"])
+
 
 class PaperLedgerTest(unittest.TestCase):
     def test_buy_status_sell_and_persistence(self) -> None:
