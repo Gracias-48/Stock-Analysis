@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "kind": "index",
-  "exported_at": "2026-12-14T17:57:21.553582+07:00",
+  "exported_at": "2026-12-15T00:18:29.396852+07:00",
   "scanner_as_of": "2026-12-14",
   "morning_brief_as_of": null,
   "watchlist": [
@@ -137,6 +137,23 @@
       "risk_verdict": "PASS",
       "p_target": 0.1126,
       "latest_path": "analyses/KLBF/latest.json"
+    },
+    {
+      "ticker": "MEDC",
+      "company_name": "PT Medco Energi Internasional Tbk",
+      "sector": "Energy",
+      "as_of": "2026-12-11",
+      "exported_at": "2026-12-15T00:18:27.082202+07:00",
+      "price": 1185.0,
+      "change_1d": -4.435483870967742,
+      "rating": "HOLD",
+      "action": "Tidak ada setup aktif",
+      "entry_range": "Tidak ada setup aktif",
+      "target_price": 0.0,
+      "stop_loss": 0.0,
+      "risk_verdict": "BLOCK",
+      "p_target": null,
+      "latest_path": "analyses/MEDC/latest.json"
     }
   ]
 }
