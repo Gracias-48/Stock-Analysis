@@ -50,8 +50,10 @@ An AI-powered market intelligence, automated setup scanner, and quantitative ris
 |---|---|---|---|
 | **Engine 1: Macro, Scanner & Catalyst Radar** | `morning_brief.py` | `workflow_dispatch` (optional Mon-Fri schedule) | Macro snapshot (`^JKSE`, `IDR=X`, `GC=F`, `CL=F`), 5D vs 20D sector liquidity flows, tagged IDX RSS headlines, and IDX80 setup highlights. |
 | **Engine 2: Intraday Price & Volatility Sentry** | `price_sentry.py` | `workflow_dispatch` (optional IDX session schedule) | Monitors `watchlist.json` (`buy_below`, `sell_above`, `stop_loss`, RSI < 30), `pct_move` surges (>= +/-3.5%), and 20D volume confirmation with daily log de-duplication. |
-| **Engine 3: Deep Multi-Agent + Time Machine** | `deep_agent.py` | `/analyze <TICKER> [BUDGET]` or `workflow_dispatch` | LangGraph pipeline: 4 domain analysts -> Bull vs Bear debate -> BEI tick/lot gatekeeper (`PASS`/`BLOCK`) -> 10,000x Monte Carlo swing replay & 2Y setup backtest -> 5-tier Portfolio Manager rating. |
-| **IDX80 / LQ45 Market Scanner** | `idx_scanner.py` | `/scan [idx80\|lq45]` or `morning_brief.py` | Scans completed daily bars for `breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`, and `oversold_bounce`, filtered by price (>= Rp 100) and turnover (>= Rp 5B/day). |
+| **Engine 3: Deep Multi-Agent + Strategies** | `deep_agent.py` | `/analyze <TICKER> [BUDGET]` or `workflow_dispatch` | LangGraph pipeline: 4 domain analysts -> Bull vs Bear debate -> deterministic `strategy_node` (`PullbackInUptrend`, `Breakout20D`) -> BEI tick/lot gatekeeper + Gemini explanation/veto -> 10,000x Time Machine -> rule-derived 5-tier rating. |
+| **Rule-Based Strategy Library** | `strategies/` | Used by `deep_agent.py`, `idx_scanner.py`, `backtest/` | Deterministic `Strategy` interface (`base.py`), strictly causal vectorized indicators (`levels.py`), `PullbackInUptrend` (`pullback.py`), and `Breakout20D` (`breakout.py`). Zero lookahead and official BEI tick normalization. |
+| **Walk-Forward Backtest Engine** | `backtest/` | CLI (`python -m backtest`) | Causal `T`-close signal -> `T+1`-open execution simulator with stop-first, gap-below-stop open fill, BEI ARA/ARB locks, `0.15%`/`0.25%` fees, 100-share lots, 60/40 IS/OOS split, and `.cache/` disk cache. |
+| **IDX80 / LQ45 Market Scanner** | `idx_scanner.py` | `/scan [idx80\|lq45]` or `morning_brief.py` | Scans 2Y daily bars using the same `strategies/` rules plus secondary setups (`bull_flag`, `reclaim_ma20`, `oversold`), attaching Entry/SL/TP/R:R levels ranked by daily turnover. |
 | **Paper Trading Ledger** | `paper_ledger.py` | `/paper`, `/paperbuy`, `/papersell`, `/paperreset` | Tracks simulated BEI positions (100 shares/lot, 0.15% buy / 0.25% sell fees), R-multiples, and win rate using a Private Gist or Actions Cache fallback. |
 | **Shared Quantitative Core** | `idx_quant.py` | Internal library | Official IDX tick sizes (*Fraksi Harga*), lot position sizing, risk gatekeeper, Time Machine (`seed 19`), BEI news tagger, and chunked Telegram delivery with optional dashboard button. |
 | **JSON Exporter** | `export_state.py` | Invoked by `deep_agent.py`, `idx_scanner.py`, `morning_brief.py` | Validates schema `1.0`, converts `NaN`/`Inf`/NumPy values safely, strips personal budget/lot data, writes `data/` snapshots, and rebuilds `data/index.json`. |
@@ -80,6 +82,17 @@ Stock-Analysis/
 ├── scripts/
 │   ├── cloudflare_worker.js       # Fail-closed Telegram webhook -> GitHub Actions API
 │   └── publish_data_branch.sh     # Pushes `data/` safely to orphan `data` branch
+├── strategies/
+│   ├── __init__.py                # Strategy registry & aliases
+│   ├── base.py                    # Strategy ABC, Signal dataclass, IDX normalization
+│   ├── levels.py                  # Vectorized causal SMA, ATR, RSI, N-bar swing pivots
+│   ├── pullback.py                # PullbackInUptrend strategy & PullbackParams
+│   └── breakout.py                # Breakout20D strategy & BreakoutParams
+├── backtest/
+│   ├── __init__.py
+│   ├── __main__.py                # CLI: python -m backtest --strategy ... --universe ...
+│   ├── cache.py                   # Gitignored `.cache/` disk cache over Yahoo OHLCV
+│   └── engine.py                  # Causal walk-forward simulator, IS/OOS split, sweep
 ├── tests/
 │   └── test_logic.py              # Offline unit test suite (no network required)
 ├── deep_agent.py                  # Engine 3: LangGraph multi-agent analyzer
@@ -178,6 +191,40 @@ Currently `morning_brief.yml` and `price_sentry.yml` run via `workflow_dispatch`
    # paper_gist_token = "github-pat-with-gist-scope"
    ```
 5. Deploy the app, copy its `https://<your-app>.streamlit.app` URL, and save it as a GitHub Repository Variable named **`DASHBOARD_URL`** (**Settings -> Secrets and variables -> Actions -> Variables**) so `/analyze` and `/scan` Telegram reports include the **"Open full analysis"** button.
+
+---
+
+## Deterministic Strategy Layer, Gemini Role & Backtesting
+
+### Strategy Engine & Constrained LLM Role
+- **Zero LLM-Invented Levels:** Entry ranges, Stop Loss (`SL`), and Take Profit (`TP`) levels in both `deep_agent.py` and `idx_scanner.py` come **strictly** from deterministic rule modules in `strategies/` normalized through `idx_quant.validate_and_normalize_plan`.
+- **Two Built-In Strategies (`strategies/`):**
+  1. `PullbackInUptrend` (`strategies/pullback.py`): `Close > SMA50 > SMA200` with positive `SMA50` slope, controlled pullback near `SMA20/SMA50` within configurable ATR tolerance, `RSI(14)` inside `40–55`, and contracting pullback volume; SL below recent confirmed swing low `- 0.5*ATR`; target at prior swing high or `2R` (whichever comes first); `10`-day time stop.
+  2. `Breakout20D` (`strategies/breakout.py`): `Close > prior 20D high` and `Close > SMA200` with `volume >= 1.5x` 20D average, rejecting over-extended moves (`> 1.0*ATR` above breakout); stop from `1.5*ATR` / base low; `2R` / `3R` targets with optional ATR trailing stop; `15`-day time stop.
+- **No-Setup Discipline:** When no registered strategy fires on valid OHLCV data, `deep_agent.py` emits `"Tidak ada setup aktif"`, skips Monte Carlo Time Machine sizing, sets Risk Gatekeeper to `BLOCK` (`0` lots), and locks the Portfolio Manager rating to `HOLD` (showing nearest trigger hints when available).
+- **Gemini's Role:** Gemini explains the active setup, extracts catalyst/risk summaries, and sets a news/risk `veto` (`true`/`false`) for hazards such as `UMA/SUSPENSI`, PKPU, dilutive rights issues, or severe earnings deterioration. Gemini **never** edits price levels; Portfolio Manager ratings are derived deterministically from setup presence, Risk Gate status, backtest expectancy, and news veto, with Gemini writing only `strategic_summary`.
+
+### Running Walk-Forward Backtests
+```powershell
+# Run untuned PullbackInUptrend walk-forward backtest across IDX80 (60% IS / 40% OOS)
+.\.venv\Scripts\python.exe -m backtest --strategy pullback --universe idx80
+
+# Run untuned Breakout20D walk-forward backtest across IDX80
+.\.venv\Scripts\python.exe -m backtest --strategy breakout --universe idx80
+
+# Run both strategies together on LQ45, or run In-Sample parameter sweep (marked is_tuned=True)
+.\.venv\Scripts\python.exe -m backtest --strategy all --universe lq45
+.\.venv\Scripts\python.exe -m backtest --strategy breakout --universe idx80 --sweep
+```
+- **Execution Assumptions:** Signals computed on day `T` close enter at day `T+1` open **only** if `Open <= entry_high` and the stock is not ARA/ARB locked. Stop-first intrabar tie-breaking, gap-below-stop open fills, ARB forced-exit deferrals, `0.15%` buy / `0.25%` sell fees, `1`-tick default slippage, and `100`-share lots are enforced throughout.
+- **Outputs & Cache:** Downloads are cached locally under gitignored `.cache/backtest_ohlcv/`. Reports print In-Sample vs Out-of-Sample Markdown summaries and save JSON files to `data/backtests/<strategy>_<YYYY-MM-DD>.json`. Sample sizes `< 30` trades emit an explicit low-sample warning.
+
+### How to Add a New Strategy
+1. Create `strategies/<my_strategy>.py` defining a `@dataclass(frozen=True)` parameter config (all thresholds parameterized — no magic numbers inside evaluation logic) and a subclass of `strategies.base.Strategy`.
+2. Implement `prepare_indicators(df)` using causal vectorized helpers from `strategies.levels` (`compute_sma`, `compute_atr`, `compute_rsi`, `swing_highs`, `swing_lows`, `volume_ratio`) — never reference bars `> idx`.
+3. Implement `evaluate_at(prepared_df, idx) -> Signal | None`, returning normalized levels via `build_normalized_signal(...)` with Indonesian `rationale` bullets, `invalidation`, and `max_holding_days`.
+4. Register the strategy class in `STRATEGY_REGISTRY` (and optional CLI alias in `STRATEGY_ALIASES`) inside [strategies/__init__.py](strategies/__init__.py) — `deep_agent.py`, `idx_scanner.py`, and `python -m backtest` pick it up automatically.
+5. Add offline synthetic OHLCV unit tests in [tests/test_logic.py](tests/test_logic.py) verifying trigger, filter rejection, exact BEI tick rounding, and zero lookahead.
 
 ---
 

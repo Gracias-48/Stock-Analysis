@@ -1356,6 +1356,13 @@ class StrategiesTest(unittest.TestCase):
         # Downtrend below SMA200 must NOT trigger
         self.assertIsNone(strat.evaluate(self._build_pullback_series(vol_last=550_000.0, downtrend=True)))
 
+        # Zero-lookahead check: past bar signal stays identical when final bar crashes
+        prep_pb_a = strat.prepare_indicators(df_ok.iloc[:-1].copy())
+        df_pb_mut = df_ok.copy()
+        df_pb_mut.loc[len(df_pb_mut) - 1, ["Open", "High", "Low", "Close", "Volume"]] = [500.0, 505.0, 490.0, 495.0, 99_000_000.0]
+        prep_pb_b = strat.prepare_indicators(df_pb_mut)
+        self.assertEqual(strat.evaluate_at(prep_pb_a, len(prep_pb_a) - 1), strat.evaluate_at(prep_pb_b, len(prep_pb_a) - 1))
+
     def test_breakout_20d_fires_rejects_extension_and_supports_trailing(self) -> None:
         strat = st_mod.Breakout20D()
         df_ok = self._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
