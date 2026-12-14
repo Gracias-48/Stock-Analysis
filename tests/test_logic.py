@@ -958,6 +958,59 @@ class DashboardLogicTest(unittest.TestCase):
         self.assertIn("analyze_market_structure", app_src)
         self.assertNotIn("jump_ticker_form", app_src)
 
+    def test_yahoo_meta_live_candle_and_merge(self) -> None:
+        from datetime import timezone as _tz
+
+        fri_ts = int(datetime(2026, 12, 11, 9, 0, tzinfo=_tz.utc).timestamp())  # 16:00 WIB
+        mon_ts = int(datetime(2026, 12, 14, 2, 28, tzinfo=_tz.utc).timestamp())  # 09:28 WIB
+        # Yahoo leaves Monday close=None while reporting live session price in `meta`
+        payload_1d = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {
+                            "regularMarketTime": mon_ts,
+                            "regularMarketPrice": 3180.0,
+                            "regularMarketDayHigh": 3210.0,
+                            "regularMarketDayLow": 3140.0,
+                            "regularMarketVolume": 12_500_000,
+                        },
+                        "timestamp": [fri_ts, mon_ts],
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [3100.0, 3150.0],
+                                    "high": [3140.0, None],
+                                    "low": [3080.0, None],
+                                    "close": [3120.0, None],
+                                    "volume": [50_000_000, None],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        bars_1d = dl.parse_yahoo_chart_payload(payload_1d, interval="1D")
+        self.assertEqual([b["Date"] for b in bars_1d], ["2026-12-11", "2026-12-14"])
+        self.assertEqual(bars_1d[-1]["Open"], 3150.0)
+        self.assertEqual(bars_1d[-1]["High"], 3210.0)
+        self.assertEqual(bars_1d[-1]["Low"], 3140.0)
+        self.assertEqual(bars_1d[-1]["Close"], 3180.0)
+        self.assertEqual(bars_1d[-1]["Volume"], 12_500_000.0)
+
+        bars_5m = dl.parse_yahoo_chart_payload(payload_1d, interval="5m")
+        self.assertEqual(bars_5m[-1]["Date"], "2026-12-14 09:25")
+        self.assertEqual(bars_5m[-1]["Close"], 3180.0)
+
+        merged = dl.merge_ohlcv_records(
+            [{"Date": "2026-12-11", "Open": 3100.0, "High": 3140.0, "Low": 3080.0, "Close": 3120.0}],
+            bars_1d,
+        )
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[-1]["Date"], "2026-12-14")
+        self.assertEqual(merged[-1]["Close"], 3180.0)
+
 
 class TelegramDashboardLinkTest(unittest.TestCase):
     def test_reply_markup_helpers(self) -> None:

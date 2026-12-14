@@ -32,6 +32,7 @@ from dashboard.logic import (  # noqa: E402
     compute_paper_metrics,
     compute_watchlist_distances,
     has_private_paper_source,
+    merge_ohlcv_records,
     normalize_scanner_rows,
     parse_yahoo_chart_payload,
     prepare_ohlcv_indicators,
@@ -444,12 +445,14 @@ def fetch_json_doc(relative_path: str, base_url: str, local_dir: str = "") -> di
 
 
 @st.cache_data(ttl=180, show_spinner=False)
-def fetch_yahoo_ohlcv(ticker: str, interval: str) -> list[dict[str, Any]]:
+def fetch_yahoo_ohlcv(ticker: str, interval: str, range_override: str = "") -> list[dict[str, Any]]:
     """Fetch delayed intraday/daily OHLCV bars from Yahoo Finance v8 chart API (3-min cache, fast timeout)."""
     sym = str(ticker or "").strip().upper().removesuffix(".JK")
     if not sym:
         return []
     yf_interval, yf_range, _ = yahoo_chart_params_for_interval(interval)
+    if range_override:
+        yf_range = range_override
     params = {"interval": yf_interval, "range": yf_range, "includePrePost": "false"}
     for host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
         try:
@@ -549,15 +552,20 @@ def _get_ohlcv_and_smc(
     pivot_span: int,
 ) -> tuple[pd.DataFrame, dict[str, Any], str]:
     if candle_tf == "1D" and doc and doc.get("ohlcv_records"):
-        raw_records = doc["ohlcv_records"]
-        source_label = "Exported 1D snapshot (`data` branch)"
+        live_1d = fetch_yahoo_ohlcv(selected, "1D", range_override="5d")
+        if live_1d:
+            raw_records = merge_ohlcv_records(doc["ohlcv_records"], live_1d)
+            source_label = "Exported 1D + Live Yahoo 1D (15m delayed)"
+        else:
+            raw_records = doc["ohlcv_records"]
+            source_label = "Exported 1D snapshot (`data` branch)"
     else:
         raw_records = fetch_yahoo_ohlcv(selected, candle_tf)
         if not raw_records and candle_tf == "1D" and doc and doc.get("ohlcv_records"):
             raw_records = doc["ohlcv_records"]
             source_label = "Exported 1D snapshot (`data` branch)"
         else:
-            source_label = f"Delayed Yahoo `{candle_tf}` (WIB)"
+            source_label = f"Delayed Yahoo `{candle_tf}` (WIB, ~15m exchange delay)"
     df_ind, smc = _compute_cached_indicators_and_smc(raw_records, int(pivot_span))
     return df_ind, smc, source_label
 
@@ -1223,29 +1231,41 @@ def main() -> None:
     # ---------------- CENTER WORKSPACE: HERO + TABS ----------------
     with col_center:
         latest_candle_close = float(df_active["Close"].iloc[-1]) if not df_active.empty else None
+        latest_bar_label = str(df_active["BarLabel"].iloc[-1]) if (not df_active.empty and "BarLabel" in df_active.columns) else "-"
 
         spot_price = (
-            float(tech["price"])
-            if isinstance(tech.get("price"), (int, float))
+            latest_candle_close
+            if latest_candle_close is not None
             else (
-                float(scan_quote["close"])
-                if isinstance((scan_quote or {}).get("close"), (int, float))
-                else latest_candle_close
-            )
-        )
-        chg_1d = (
-            float(tech["change_1d"])
-            if isinstance(tech.get("change_1d"), (int, float))
-            else (
-                float(scan_quote["change_pct"])
-                if isinstance((scan_quote or {}).get("change_pct"), (int, float))
+                float(tech["price"])
+                if isinstance(tech.get("price"), (int, float))
                 else (
-                    round((float(df_active["Close"].iloc[-1]) - float(df_active["Close"].iloc[-2])) / float(df_active["Close"].iloc[-2]) * 100.0, 2)
-                    if len(df_active) >= 2 and float(df_active["Close"].iloc[-2]) > 0
+                    float(scan_quote["close"])
+                    if isinstance((scan_quote or {}).get("close"), (int, float))
                     else None
                 )
             )
         )
+        if st.session_state["active_tf"] == "1D" and len(df_active) >= 2 and float(df_active["Close"].iloc[-2]) > 0:
+            chg_1d = round(
+                (float(df_active["Close"].iloc[-1]) - float(df_active["Close"].iloc[-2]))
+                / float(df_active["Close"].iloc[-2])
+                * 100.0,
+                2,
+            )
+        elif isinstance(tech.get("change_1d"), (int, float)):
+            chg_1d = float(tech["change_1d"])
+        elif isinstance((scan_quote or {}).get("change_pct"), (int, float)):
+            chg_1d = float(scan_quote["change_pct"])
+        elif len(df_active) >= 2 and float(df_active["Close"].iloc[-2]) > 0:
+            chg_1d = round(
+                (float(df_active["Close"].iloc[-1]) - float(df_active["Close"].iloc[-2]))
+                / float(df_active["Close"].iloc[-2])
+                * 100.0,
+                2,
+            )
+        else:
+            chg_1d = None
 
         if isinstance(chg_1d, (int, float)):
             chg_cls = "sb-chg-up" if chg_1d > 0 else ("sb-chg-dn" if chg_1d < 0 else "sb-chg-fl")
@@ -1281,6 +1301,7 @@ def main() -> None:
             f'    <div class="sb-micro-item"><span>Val</span><b>{f"Rp {float(turn_b):.2f}B" if isinstance(turn_b, (int, float)) else "-"}</b></div>'
             f'    <div class="sb-micro-item"><span>RSI(14)</span><b>{f"{float(rsi_v):.1f}" if isinstance(rsi_v, (int, float)) else "-"}</b></div>'
             f'    <div class="sb-micro-item"><span>SMA20</span><b>{_fmt_num_plain(sma20_v)}</b></div>'
+            f'    <div class="sb-micro-item"><span>Bar</span><b>{_esc(latest_bar_label)}</b></div>'
             f'    <div class="sb-micro-item"><span>R:R</span><b>{f"{plan.get('risk_reward_ratio')}x" if plan.get("risk_reward_ratio") else "-"}</b></div>'
             f'  </div>'
             f"</div>",

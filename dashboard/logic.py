@@ -403,7 +403,7 @@ def parse_yahoo_chart_payload(
     payload: dict[str, Any] | None,
     interval: str = "1D",
 ) -> list[dict[str, Any]]:
-    """Parse Yahoo Finance v8 /v8/finance/chart JSON payload into WIB OHLCV records."""
+    """Parse Yahoo Finance v8 /v8/finance/chart JSON payload into WIB OHLCV records, incl. live meta bar."""
     if not isinstance(payload, dict):
         return []
     results = (payload.get("chart") or {}).get("result")
@@ -411,6 +411,7 @@ def parse_yahoo_chart_payload(
         return []
 
     res0 = results[0] if isinstance(results[0], dict) else {}
+    meta = res0.get("meta") if isinstance(res0.get("meta"), dict) else {}
     timestamps = res0.get("timestamp") or []
     quotes = ((res0.get("indicators") or {}).get("quote") or [{}])
     q0 = quotes[0] if (isinstance(quotes, list) and quotes and isinstance(quotes[0], dict)) else {}
@@ -425,8 +426,16 @@ def parse_yahoo_chart_payload(
     date_fmt = "%Y-%m-%d" if key == "1D" else "%Y-%m-%d %H:%M"
 
     by_date: dict[str, dict[str, Any]] = {}
+    open_by_label: dict[str, float] = {}
     for idx, ts in enumerate(timestamps):
-        if ts is None or idx >= len(closes):
+        if ts is None:
+            continue
+        dt_wib = datetime.fromtimestamp(int(ts), tz=WIB)
+        label = dt_wib.strftime(date_fmt)
+        if idx < len(opens) and is_num(opens[idx]) and float(opens[idx]) > 0:
+            open_by_label[label] = float(opens[idx])
+
+        if idx >= len(closes):
             continue
         c_raw = closes[idx]
         if not is_num(c_raw) or float(c_raw) <= 0:
@@ -437,8 +446,6 @@ def parse_yahoo_chart_payload(
         l_val = float(lows[idx]) if idx < len(lows) and is_num(lows[idx]) and float(lows[idx]) > 0 else min(o_val, c_val)
         v_val = float(volumes[idx]) if idx < len(volumes) and is_num(volumes[idx]) and float(volumes[idx]) >= 0 else 0.0
 
-        dt_wib = datetime.fromtimestamp(int(ts), tz=WIB)
-        label = dt_wib.strftime(date_fmt)
         by_date[label] = {
             "Date": label,
             "Open": o_val,
@@ -448,10 +455,66 @@ def parse_yahoo_chart_payload(
             "Volume": v_val,
         }
 
-    records = list(by_date.values())
+    # Upsert Yahoo's in-progress session bar from `meta` (fixes null/missing latest candle during open IDX hours)
+    meta_price = meta.get("regularMarketPrice")
+    meta_time = meta.get("regularMarketTime")
+    if is_num(meta_price) and float(meta_price) > 0 and is_num(meta_time):
+        mp = float(meta_price)
+        dt_meta = datetime.fromtimestamp(int(meta_time), tz=WIB)
+        if key == "1D":
+            meta_label = dt_meta.strftime("%Y-%m-%d")
+            last_label = max(by_date.keys()) if by_date else ""
+            if not last_label or meta_label >= last_label:
+                existing = by_date.get(meta_label) or {}
+                o_meta = existing.get("Open") or open_by_label.get(meta_label) or mp
+                hi_raw = meta.get("regularMarketDayHigh")
+                lo_raw = meta.get("regularMarketDayLow")
+                vol_raw = meta.get("regularMarketVolume")
+                h_meta = float(hi_raw) if is_num(hi_raw) and float(hi_raw) > 0 else max(o_meta, mp, float(existing.get("High") or mp))
+                l_meta = float(lo_raw) if is_num(lo_raw) and float(lo_raw) > 0 else min(o_meta, mp, float(existing.get("Low") or mp))
+                v_meta = float(vol_raw) if is_num(vol_raw) and float(vol_raw) >= 0 else float(existing.get("Volume") or 0.0)
+                by_date[meta_label] = {
+                    "Date": meta_label,
+                    "Open": float(o_meta),
+                    "High": max(h_meta, float(o_meta), mp),
+                    "Low": min(l_meta, float(o_meta), mp),
+                    "Close": mp,
+                    "Volume": v_meta,
+                }
+        else:
+            step_min = 5 if key == "5M" else 60
+            bucket_dt = dt_meta.replace(minute=(dt_meta.minute // step_min) * step_min, second=0, microsecond=0)
+            meta_label = bucket_dt.strftime("%Y-%m-%d %H:%M")
+            last_label = max(by_date.keys()) if by_date else ""
+            if not last_label or meta_label > last_label:
+                o_meta = open_by_label.get(meta_label) or mp
+                by_date[meta_label] = {
+                    "Date": meta_label,
+                    "Open": float(o_meta),
+                    "High": max(float(o_meta), mp),
+                    "Low": min(float(o_meta), mp),
+                    "Close": mp,
+                    "Volume": 0.0,
+                }
+
+    records = [by_date[k] for k in sorted(by_date.keys())]
     if key == "4H":
         return resample_ohlcv_4h(records)
     return records
+
+
+def merge_ohlcv_records(
+    base_records: list[dict[str, Any]] | None,
+    live_records: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Overlay live OHLCV bars onto archived JSON bars by Date so 1D charts include today's session."""
+    merged: dict[str, dict[str, Any]] = {}
+    for rec in list(base_records or []) + list(live_records or []):
+        if not isinstance(rec, dict) or not rec.get("Date") or not is_num(rec.get("Close")):
+            continue
+        dt_key = str(rec["Date"]).strip()
+        merged[dt_key] = {**rec, "Date": dt_key}
+    return [merged[k] for k in sorted(merged.keys())]
 
 
 def build_tradingview_widget_html(
