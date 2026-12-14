@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0",
+  "kind": "backtest_summary",
+  "generated_at": "2026-12-14T21:43:54.388912+07:00",
+  "as_of": "2026-12-14",
+  "strategy": "breakout_20d",
+  "universe": "IDX80",
+  "period": "5y",
+  "is_tuned": false,
+  "split": {
+    "in_sample_ratio": 0.6,
+    "active_start": "2022-10-11",
+    "in_sample_end": "2025-04-16",
+    "out_of_sample_start": "2025-04-17",
+    "end": "2026-12-14"
+  },
+  "in_sample": {
+    "window_start": "2022-10-11",
+    "window_end": "2025-04-16",
+    "trade_count": 351,
+    "win_rate_pct": 34.76,
+    "avg_r": -0.274,
+    "expectancy_r": -0.274,
+    "profit_factor": 0.556,
+    "avg_holding_days": 7.22,
+    "low_sample_warning": false
+  },
+  "out_of_sample": {
+    "window_start": "2025-04-17",
+    "window_end": "2026-12-14",
+    "trade_count": 226,
+    "win_rate_pct": 34.07,
+    "avg_r": -0.229,
+    "expectancy_r": -0.229,
+    "profit_factor": 0.719,
+    "avg_holding_days": 6.82,
+    "low_sample_warning": false
+  },
+  "overall": {
+    "window_start": "2022-10-11",
+    "window_end": "2026-12-14",
+    "trade_count": 576,
+    "win_rate_pct": 34.03,
+    "avg_r": -0.269,
+    "expectancy_r": -0.269,
+    "profit_factor": 0.602,
+    "avg_holding_days": 7.03,
+    "low_sample_warning": false
+  }
+}

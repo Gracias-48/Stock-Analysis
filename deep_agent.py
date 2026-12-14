@@ -631,14 +631,39 @@ def _detect_news_risk_veto(news_items: list[dict[str, Any]] | None) -> tuple[boo
 
 
 def _fmt_backtest_summary_id(bt: dict[str, Any] | None) -> str:
-    if not bt or not (bt.get("trade_count") or 0):
-        return "Belum ada data backtest tersimpan untuk strategi ini."
+    if not isinstance(bt, dict) or not (bt.get("trade_count") or 0) or not is_num(bt.get("expectancy_r")):
+        return "Status: belum teruji (0 transaksi backtest tersimpan — rating dibatasi maks. HOLD)."
+
+    n = int(bt.get("trade_count") or 0)
+    wr = float(bt.get("win_rate_pct") or 0.0)
+    avg_r = float(bt.get("avg_r") or 0.0)
+    exp_r = float(bt.get("expectancy_r") or 0.0)
+    pf = bt.get("profit_factor")
+    pf_txt = f"{float(pf):.2f}" if is_num(pf) else ("inf" if pf is None else "N/A")
     split_txt = "OOS" if bt.get("split_label") == "out_of_sample" else "Keseluruhan"
-    warn_txt = " (sampel < 30)" if bt.get("low_sample_warning") else ""
+    w_start = str(bt.get("window_start") or "").strip()
+    w_end = str(bt.get("window_end") or "").strip()
+    date_txt = f" {w_start} s/d {w_end}" if (w_start and w_end) else ""
+
+    if n < 30 and exp_r <= 0.0:
+        return (
+            f"Status: belum teruji & ekspektasi negatif — Diuji pada {n} transaksi ({split_txt}{date_txt}, < 30 sampel minimum), "
+            f"win rate {wr:.1f}%, avg R {avg_r:+.3f}R, expectancy {exp_r:+.3f}R, PF {pf_txt} (rating maks. HOLD)."
+        )
+    if n < 30:
+        return (
+            f"Status: belum teruji (sampel < 30 transaksi) — Diuji pada {n} transaksi ({split_txt}{date_txt}), "
+            f"win rate {wr:.1f}%, avg R {avg_r:+.3f}R, expectancy {exp_r:+.3f}R, PF {pf_txt} (rating maks. HOLD)."
+        )
+    if exp_r <= 0.0:
+        return (
+            f"Status: ekspektasi negatif — Diuji pada {n} transaksi ({split_txt}{date_txt}), "
+            f"win rate {wr:.1f}%, avg R {avg_r:+.3f}R, expectancy {exp_r:+.3f}R, PF {pf_txt} (rating maks. HOLD)."
+        )
     return (
-        f"Diuji pada {bt['trade_count']} transaksi ({split_txt}{warn_txt}), "
-        f"win rate {bt.get('win_rate_pct', 0.0):.1f}%, avg R {bt.get('avg_r', 0.0):+.2f}R "
-        f"(expectancy {bt.get('expectancy_r', 0.0):+.2f}R)."
+        f"Diuji pada {n} transaksi ({split_txt}{date_txt}), "
+        f"win rate {wr:.1f}%, avg R {avg_r:+.2f}R "
+        f"(expectancy {exp_r:+.2f}R, PF {pf_txt})."
     )
 
 
@@ -959,7 +984,7 @@ def derive_rule_based_rating(
     strategy_backtest: dict[str, Any] | None = None,
     time_machine: dict[str, Any] | None = None,
 ) -> tuple[str, str, str]:
-    """Derive 5-tier rating, horizon, and allocation deterministically from setup rules, risk gate, backtest, and veto."""
+    """Derive 5-tier rating, horizon, and allocation deterministically from setup rules, risk gate, backtest evidence, and veto."""
     tm = time_machine or {}
     veto = bool(plan.get("veto"))
     has_setup = bool(plan.get("has_active_setup", (float(plan.get("entry_mid") or 0) > 0))) and (
@@ -977,27 +1002,25 @@ def derive_rule_based_rating(
     tm_negative = bool(tm.get("available")) and ("Mengarah ke Stop Loss" in str(tm.get("verdict", "")))
     live_rr = float(risk.get("live_rr") or plan.get("risk_reward_ratio") or 0.0)
 
+    trade_count = 0
     exp_r: float | None = None
-    if isinstance(strategy_backtest, dict) and (strategy_backtest.get("trade_count") or 0) > 0:
-        try:
+    if isinstance(strategy_backtest, dict):
+        trade_count = int(strategy_backtest.get("trade_count") or 0)
+        if trade_count > 0 and is_num(strategy_backtest.get("expectancy_r")):
             exp_r = float(strategy_backtest["expectancy_r"])
-        except (TypeError, ValueError):
-            exp_r = None
 
-    if blocked:
+    evidence_unproven = exp_r is None or trade_count < 30
+    evidence_negative = exp_r is not None and exp_r <= 0.0
+
+    # Evidence guardrail: missing stats, <30 trades, or <=0 expectancy caps rating at HOLD
+    if blocked or evidence_unproven or evidence_negative:
         rating = "HOLD"
-    elif exp_r is not None:
-        if exp_r > 0:
-            if exp_r >= 0.25 and live_rr >= 2.0 and not tm_negative:
-                rating = "BUY"
-            elif not tm_negative:
-                rating = "OVERWEIGHT"
-            else:
-                rating = "HOLD"
-        else:
-            rating = "HOLD"
+    elif exp_r >= 0.25 and live_rr >= 2.0 and not tm_negative:
+        rating = "BUY"
+    elif not tm_negative:
+        rating = "OVERWEIGHT"
     else:
-        rating = "OVERWEIGHT" if (not tm_negative and live_rr >= 1.5) else "HOLD"
+        rating = "HOLD"
 
     if veto:
         downgrade = {
@@ -1010,6 +1033,8 @@ def derive_rule_based_rating(
     if blocked or veto:
         alloc_prefix = "Tahan / 0 Lot" if veto else "0 Lot (Diblokir Risk Gatekeeper)"
         alloc = f"{alloc_prefix} — {risk.get('lots', 0)} Lot teoretis" if risk.get("lots") else alloc_prefix
+    elif evidence_unproven or evidence_negative:
+        alloc = f"Wait and See / 0 Lot (dibatasi bukti backtest — teoretis {risk.get('lots', 0)} Lot)" if risk.get("lots") else "Wait and See / 0 Lot"
     elif risk.get("lots"):
         alloc = f"{risk.get('lots', 0)} Lot (maks. {risk.get('max_risk_pct', 1.0):.1f}% risiko modal)"
     else:
@@ -1084,6 +1109,11 @@ Hasilkan HANYA JSON valid:
         default_summary = (
             f"Setup {plan.get('strategy_display') or 'strategi'} aktif pada {ticker}, namun Risk Gatekeeper memblokir eksekusi "
             f"({'; '.join(risk.get('reasons', ['cek R:R & ukuran lot']))}), sehingga rating bertahan di {locked_rating}."
+        )
+    elif not isinstance(bt, dict) or int(bt.get("trade_count") or 0) < 30 or not is_num(bt.get("expectancy_r")) or float(bt.get("expectancy_r") or 0.0) <= 0.0:
+        default_summary = (
+            f"Setup {plan.get('strategy_display') or 'strategi'} pada {ticker} terdeteksi, namun bukti historis menunjukkan "
+            f"{bt_summary} Oleh karena itu rating dibatasi di {locked_rating}."
         )
     else:
         default_summary = (
@@ -1194,7 +1224,7 @@ def report_assembler_node(state: AgentState) -> dict[str, Any]:
     else:
         footer_tip = "⚠️ _Data harga pasar belum tersedia untuk simulasi eksekusi._"
 
-    # Strategy details & backtest block
+    # Strategy details & backtest block (always report backtest evidence status when a strategy is active)
     bt = state.get("strategy_backtest")
     strat_lines: list[str] = []
     if plan.get("strategy_display") or plan.get("strategy"):
@@ -1202,7 +1232,7 @@ def report_assembler_node(state: AgentState) -> dict[str, Any]:
         strat_lines.append(f"• *Strategi:* {escape_md(str(strat_label))}")
     for fact in (plan.get("rationale") or [])[:4]:
         strat_lines.append(f"  - {escape_md(str(fact))}")
-    if isinstance(bt, dict) and (bt.get("trade_count") or 0) > 0:
+    if (plan.get("strategy_display") or plan.get("strategy")) and not plan.get("is_fallback"):
         strat_lines.append(f"• *Backtest Strategi:* {escape_md(_fmt_backtest_summary_id(bt))}")
     if plan.get("invalidation"):
         hold_note = f" (time stop {plan['max_holding_days']}H)" if (plan.get("max_holding_days") or 0) > 0 else ""

@@ -1736,6 +1736,194 @@ class DeepAgentStrategyIntegrationTest(unittest.TestCase):
             pm_none = da.portfolio_manager_node({**no_sig_state, **tp_none, **tm_none})
         self.assertEqual(pm_none["portfolio_decision"]["rating"], "HOLD")
 
+    def test_evidence_gap_guardrails_hold_cap_and_tracked_summaries(self) -> None:
+        df_brk = StrategiesTest._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
+        dates = df_brk["Date"].tolist()
+        strat = _ScriptedStrategy({
+            dates[202]: {"entry_low": 1900.0, "entry_high": 2050.0, "stop_loss": 1850.0, "target_price": 2200.0},
+            dates[220]: {"entry_low": 1900.0, "entry_high": 2050.0, "stop_loss": 1850.0, "target_price": 2200.0},
+        }, max_holding_days=3)
+        report = bt.run_backtest([strat], {"BBCA": df_brk}, universe="IDX80", strategy_key="scripted_test")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sum_dir = Path(tmp) / "backtest_summaries"
+            written = bt.save_backtest_summary(report, summaries_dir=sum_dir)
+            self.assertEqual(len(written), 1)
+            sum_doc = json.loads(written[0].read_text(encoding="utf-8"))
+            self.assertEqual(sum_doc["kind"], "backtest_summary")
+            self.assertNotIn("trades", sum_doc["out_of_sample"])
+            self.assertNotIn("equity_curve", sum_doc["out_of_sample"])
+
+            # Tuned reports must NOT overwrite tracked summaries
+            tuned_rep = dict(report, is_tuned=True)
+            self.assertEqual(bt.save_backtest_summary(tuned_rep, summaries_dir=sum_dir), [])
+
+            # Loader reads from tracked summaries directory cleanly with zero data/ dir
+            loaded = bt.load_latest_backtest_stats("scripted_test", data_dir=None, summaries_dir=sum_dir)
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertTrue(loaded["window_start"])
+            self.assertTrue(loaded["window_end"])
+
+        active_plan = {
+            "action": "Eksekusi Terencana (Breakout 20D)",
+            "strategy": "breakout_20d",
+            "strategy_display": "Breakout 20D",
+            "has_active_setup": True,
+            "is_fallback": False,
+            "entry_range": "Rp 2,010 - Rp 2,030",
+            "entry_mid": 2020.0,
+            "target_price": 2300.0,
+            "stop_loss": 1900.0,
+            "risk_reward_ratio": 2.33,
+            "rationale": ["Close di atas High 20H"],
+            "invalidation": "Tutup < 1,900",
+            "max_holding_days": 15,
+            "veto": False,
+        }
+        pass_risk = {"verdict": "PASS", "live_rr": 2.33, "lots": 20, "max_risk_pct": 1.0}
+        pos_tm = {
+            "available": True,
+            "replays": 10000,
+            "horizon_days": 15,
+            "seed": 19,
+            "p_target": 0.5,
+            "p_stop": 0.2,
+            "p_neither": 0.3,
+            "p_green": 0.6,
+            "avg_r": 0.4,
+            "r_target": 2.33,
+            "p5_close": 1910.0,
+            "median_close": 2100.0,
+            "p95_close": 2320.0,
+            "verdict": "Positif",
+            "notes": [],
+        }
+
+        base_state: da.AgentState = {
+            "ticker": "BBCA",
+            "symbol": "BBCA.JK",
+            "company_name": "Bank Central Asia",
+            "sector": "Perbankan",
+            "technical": {"price": 2020.0, "atr_14": 30.0},
+            "fundamentals": {"pe": 20.0, "pbv": 4.0},
+            "volume_flow": {"vol_ratio_20d": 1.8, "flow_diagnosis": "Akumulasi"},
+            "news": [],
+            "bull_thesis": "Bull",
+            "bear_thesis": "Bear",
+            "trader_plan": active_plan,
+            "risk_check": pass_risk,
+            "time_machine": pos_tm,
+        }
+
+        # Case A: Missing backtest stats -> capped at HOLD & report says "belum teruji"
+        r_none, _, _ = da.derive_rule_based_rating(active_plan, pass_risk, None, pos_tm)
+        self.assertEqual(r_none, "HOLD")
+        rep_none = da.report_assembler_node({**base_state, "strategy_backtest": None, "portfolio_decision": {"rating": r_none}})["report_text"]
+        self.assertIn("belum teruji", rep_none)
+
+        # Case B: < 30 trades even with positive expectancy -> capped at HOLD & report says "belum teruji"
+        bt_small = {"strategy": "breakout_20d", "trade_count": 14, "win_rate_pct": 57.1, "avg_r": 0.42, "expectancy_r": 0.42, "profit_factor": 2.1, "split_label": "out_of_sample", "window_start": "2025-04-17", "window_end": "2026-12-14"}
+        r_small, _, _ = da.derive_rule_based_rating(active_plan, pass_risk, bt_small, pos_tm)
+        self.assertEqual(r_small, "HOLD")
+        rep_small = da.report_assembler_node({**base_state, "strategy_backtest": bt_small, "portfolio_decision": {"rating": r_small}})["report_text"]
+        self.assertIn("belum teruji", rep_small)
+        self.assertIn("14 transaksi", rep_small)
+
+        # Case C: >= 30 trades with <= 0 expectancy -> capped at HOLD & report says "ekspektasi negatif" with numbers
+        bt_neg = {"strategy": "breakout_20d", "trade_count": 175, "win_rate_pct": 40.6, "avg_r": -0.127, "expectancy_r": -0.127, "profit_factor": 0.73, "split_label": "out_of_sample", "window_start": "2025-04-17", "window_end": "2026-12-14"}
+        r_neg, _, _ = da.derive_rule_based_rating(active_plan, pass_risk, bt_neg, pos_tm)
+        self.assertEqual(r_neg, "HOLD")
+        rep_neg = da.report_assembler_node({**base_state, "strategy_backtest": bt_neg, "portfolio_decision": {"rating": r_neg}})["report_text"]
+        self.assertIn("ekspektasi negatif", rep_neg)
+        self.assertIn("-0.127R", rep_neg)
+        self.assertIn("175 transaksi", rep_neg)
+
+
+class BacktestDiagnosticsTest(unittest.TestCase):
+    def test_gross_vs_net_cost_buckets_mfe_mae_and_random_baseline(self) -> None:
+        df_brk = StrategiesTest._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
+        dates = df_brk["Date"].tolist()
+        # Generate multiple scripted entries covering target, stop, time_stop across IS & OOS
+        triggers = {
+            dates[201]: {"entry_low": 1950.0, "entry_high": 2050.0, "stop_loss": 1900.0, "target_price": 2150.0},
+            dates[208]: {"entry_low": 1950.0, "entry_high": 2050.0, "stop_loss": 1920.0, "target_price": 2200.0},
+            dates[219]: {"entry_low": 1950.0, "entry_high": 2050.0, "stop_loss": 1900.0, "target_price": 2300.0},
+        }
+        strat = _ScriptedStrategy(triggers, max_holding_days=3)
+        cfg = bt.BacktestConfig(slippage_ticks=1, enable_ara_arb=True)
+        wf = bt.run_walk_forward([strat], {"BBCA": df_brk}, config=cfg)
+        trades = wf["trades"]
+        self.assertGreaterEqual(len(trades), 2)
+
+        # Verify exact additive R identity: gross_r - cost_r == r_multiple
+        for tr in trades:
+            self.assertAlmostEqual(tr["gross_r"] - tr["cost_r"], tr["r_multiple"], places=4)
+            self.assertAlmostEqual(tr["gross_pnl_idr"] - tr["total_cost_friction_idr"], tr["net_pnl_idr"], places=1)
+            self.assertGreaterEqual(tr["mfe_r"], 0.0)
+            self.assertGreaterEqual(tr["mae_r"], 0.0)
+            self.assertGreater(tr["stop_distance_pct"], 0.0)
+            self.assertGreater(tr["cost_pct_of_stop"], 0.0)
+            self.assertIn(tr["tick_band"], {"500-1999 (Tick Rp 5)", "2000-4999 (Tick Rp 10)"})
+
+        diag = bt.compute_trade_diagnostics(trades, universe_turnover_values=[1e9, 2e9, 3e9, 4e9])
+        self.assertEqual(diag["trade_count"], len(trades))
+        self.assertAlmostEqual(diag["avg_gross_r"] - diag["avg_cost_r"], diag["avg_net_r"], places=3)
+        total_exit_share = sum(v["share_pct"] for v in diag["exit_reasons"].values())
+        self.assertAlmostEqual(total_exit_share, 100.0, places=1)
+        self.assertEqual(sum(v["count"] for v in diag["by_tick_band"].values()), len(trades))
+        self.assertEqual(len(diag["turnover_quartiles"]["buckets"]), 4)
+
+        # Seeded random baseline determinism & suite export
+        rb1 = bt.run_random_baseline_for_split(
+            st_mod.Breakout20D(),
+            {"BBCA": df_brk},
+            config=cfg,
+            signal_start_date=dates[200],
+            signal_end_date=dates[-1],
+            raw_signals_emitted=4,
+            eligible_bar_count=25,
+            strategy_expectancy_r=diag["avg_net_r"],
+            n_seeds=5,
+            seed_offset=500,
+        )
+        rb2 = bt.run_random_baseline_for_split(
+            st_mod.Breakout20D(),
+            {"BBCA": df_brk},
+            config=cfg,
+            signal_start_date=dates[200],
+            signal_end_date=dates[-1],
+            raw_signals_emitted=4,
+            eligible_bar_count=25,
+            strategy_expectancy_r=diag["avg_net_r"],
+            n_seeds=5,
+            seed_offset=500,
+        )
+        self.assertEqual(rb1, rb2)
+        self.assertEqual(rb1["n_seeds"], 5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            suite = bt.run_diagnostics_suite(
+                [st_mod.PullbackInUptrend(), st_mod.Breakout20D()],
+                {"BBCA": df_brk},
+                config=cfg,
+                universe="IDX80",
+                period="2y",
+                baseline_seeds=3,
+                save_summaries=True,
+                summaries_dir=tmp_path / "summaries",
+                data_dir=tmp_path / "data",
+            )
+            diag_path = bt.save_diagnostics_json(suite, data_dir=tmp_path / "data", run_date="2026-12-14")
+            self.assertTrue(diag_path.exists())
+            md = bt.format_diagnostics_markdown(suite)
+            self.assertIn("Gross vs Net Expectancy", md)
+            self.assertIn("Exit Reason Breakdown", md)
+            self.assertIn("IDX Tick Size Band Breakdown", md)
+            self.assertIn("20D Average Turnover Quartile Breakdown", md)
+            self.assertIn("Plain-Language Conclusion", md)
+
 
 if __name__ == "__main__":
     unittest.main()

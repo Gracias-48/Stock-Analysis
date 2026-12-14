@@ -30,6 +30,24 @@ log = logging.getLogger("backtest.engine")
 WIB = timezone(timedelta(hours=7), name="WIB")
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
+DEFAULT_SUMMARIES_DIR = BASE_DIR / "backtest_summaries"
+
+IDX_TICK_BANDS: tuple[tuple[str, float, float], ...] = (
+    ("<200 (Tick Rp 1)", 0.0, 200.0),
+    ("200-499 (Tick Rp 2)", 200.0, 500.0),
+    ("500-1999 (Tick Rp 5)", 500.0, 2000.0),
+    ("2000-4999 (Tick Rp 10)", 2000.0, 5000.0),
+    (">=5000 (Tick Rp 25)", 5000.0, float("inf")),
+)
+
+
+def classify_idx_tick_band(price: float) -> str:
+    """Return official BEI regular-board price/tick band label for ``price``."""
+    p = float(price)
+    for label, lo, hi in IDX_TICK_BANDS:
+        if lo <= p < hi:
+            return label
+    return IDX_TICK_BANDS[-1][0]
 
 _DEFAULT_RISK_CFG = RiskConfig()
 
@@ -69,6 +87,21 @@ class ClosedTrade:
     r_multiple: float
     holding_days: int
     exit_reason: str
+    raw_entry_price: float = 0.0
+    raw_exit_price: float = 0.0
+    gross_pnl_idr: float = 0.0
+    slippage_idr: float = 0.0
+    total_cost_friction_idr: float = 0.0
+    gross_r: float = 0.0
+    cost_r: float = 0.0
+    fee_r: float = 0.0
+    slippage_r: float = 0.0
+    stop_distance_pct: float = 0.0
+    cost_pct_of_stop: float = 0.0
+    tick_band: str = ""
+    avg_turnover_20d_idr: float = 0.0
+    mfe_r: float = 0.0
+    mae_r: float = 0.0
 
 
 @dataclass
@@ -76,6 +109,7 @@ class _PendingSignal:
     ticker: str
     signal: Signal
     signal_date: str
+    avg_turnover_20d_idr: float = 0.0
 
 
 @dataclass
@@ -84,6 +118,7 @@ class _OpenPosition:
     strategy: str
     signal_date: str
     entry_date: str
+    raw_entry_price: float
     entry_price: float
     initial_stop: float
     current_stop: float
@@ -93,6 +128,9 @@ class _OpenPosition:
     buy_fee_idr: float
     total_cost_idr: float
     max_holding_days: int
+    avg_turnover_20d_idr: float = 0.0
+    max_fav_price: float = 0.0
+    min_adv_price: float = 0.0
     trailing_atr_mult: float | None = None
     highest_close: float = 0.0
     bars_held: int = 0
@@ -246,19 +284,14 @@ def _compute_max_drawdown_pct(equity_points: list[dict[str, Any]]) -> float:
     return round(max_dd, 2)
 
 
-def run_walk_forward(
-    strategies: list[Strategy],
-    frames: dict[str, pd.DataFrame],
-    config: BacktestConfig | None = None,
-    signal_start_date: str | None = None,
-    signal_end_date: str | None = None,
-    prepared_cache: dict[tuple[str, str], pd.DataFrame] | None = None,
-) -> dict[str, Any]:
-    """Simulate causal bar-by-bar walk-forward execution across ``frames``."""
-    cfg = config or BacktestConfig()
+def prepare_walk_forward_env(frames: dict[str, pd.DataFrame]) -> dict[str, Any]:
+    """Normalize frames and extract NumPy arrays once so multi-seed baselines can reuse them."""
+    from strategies.levels import compute_atr
+
     clean_frames: dict[str, pd.DataFrame] = {}
     date_to_idx: dict[str, dict[str, int]] = {}
     all_dates_set: set[str] = set()
+    arrays_by_ticker: dict[str, dict[str, np.ndarray]] = {}
 
     for raw_t, raw_df in (frames or {}).items():
         ticker = str(raw_t).strip().upper().removesuffix(".JK")
@@ -270,25 +303,58 @@ def run_walk_forward(
         date_to_idx[ticker] = {d: i for i, d in enumerate(dates_list)}
         all_dates_set.update(dates_list)
 
-    all_dates = sorted(all_dates_set)
+        o_arr = norm["Open"].to_numpy(dtype=float)
+        h_arr = norm["High"].to_numpy(dtype=float)
+        l_arr = norm["Low"].to_numpy(dtype=float)
+        c_arr = norm["Close"].to_numpy(dtype=float)
+        v_arr = norm["Volume"].to_numpy(dtype=float)
+        t20_arr = pd.Series(c_arr * v_arr).rolling(window=20, min_periods=1).mean().to_numpy(dtype=float)
+        atr_arr = compute_atr(norm, 14).to_numpy(dtype=float)
+        arrays_by_ticker[ticker] = {
+            "Open": o_arr,
+            "High": h_arr,
+            "Low": l_arr,
+            "Close": c_arr,
+            "Volume": v_arr,
+            "Turnover20": t20_arr,
+            "ATR": atr_arr,
+        }
+
+    return {
+        "clean_frames": clean_frames,
+        "date_to_idx": date_to_idx,
+        "all_dates": sorted(all_dates_set),
+        "arrays_by_ticker": arrays_by_ticker,
+    }
+
+
+def run_walk_forward(
+    strategies: list[Strategy],
+    frames: dict[str, pd.DataFrame],
+    config: BacktestConfig | None = None,
+    signal_start_date: str | None = None,
+    signal_end_date: str | None = None,
+    prepared_cache: dict[tuple[str, str], Any] | None = None,
+    precomputed_env: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Simulate causal bar-by-bar walk-forward execution across ``frames``."""
+    cfg = config or BacktestConfig()
+    env = precomputed_env if precomputed_env is not None else prepare_walk_forward_env(frames)
+    clean_frames: dict[str, pd.DataFrame] = env["clean_frames"]
+    date_to_idx: dict[str, dict[str, int]] = env["date_to_idx"]
+    all_dates: list[str] = env["all_dates"]
+    arrays_by_ticker: dict[str, dict[str, np.ndarray]] = env["arrays_by_ticker"]
+
     if not clean_frames or len(all_dates) < 2:
         return {**_empty_metrics(cfg, strategies), "trades": []}
 
     # Precompute causal indicator tables once per (strategy, ticker)
-    prep_map: dict[tuple[str, str], pd.DataFrame] = prepared_cache if prepared_cache is not None else {}
+    prep_map: dict[tuple[str, str], Any] = prepared_cache if prepared_cache is not None else {}
     for strat in strategies:
         for ticker, norm in clean_frames.items():
             key = (strat.name, ticker)
             if key not in prep_map:
                 prep_map[key] = strat.prepare_indicators(norm)
-
-    # Fallback ATR series per ticker for trailing stop updates
-    from strategies.levels import compute_atr
-
-    atr_by_ticker: dict[str, np.ndarray] = {
-        ticker: compute_atr(norm, 14).to_numpy(dtype=float)
-        for ticker, norm in clean_frames.items()
-    }
 
     cash_idr = float(cfg.initial_capital_idr)
     open_positions: dict[str, _OpenPosition] = {}
@@ -296,11 +362,13 @@ def run_walk_forward(
     closed_trades: list[ClosedTrade] = []
     equity_curve: list[dict[str, Any]] = []
     skipped_signals = 0
+    raw_signals_emitted = 0
+    eligible_bar_count = 0
 
     buy_fee_rate = cfg.buy_fee_pct / 100.0
     sell_fee_rate = cfg.sell_fee_pct / 100.0
 
-    def _close_position(pos: _OpenPosition, exit_date: str, exit_px: float, reason: str) -> None:
+    def _close_position(pos: _OpenPosition, exit_date: str, exit_px: float, raw_exit_px: float, reason: str) -> None:
         nonlocal cash_idr
         gross_exit = pos.shares * float(exit_px)
         sell_fee_idr = gross_exit * sell_fee_rate
@@ -308,6 +376,12 @@ def run_walk_forward(
         cash_idr += net_proceeds
 
         net_pnl_idr = net_proceeds - pos.total_cost_idr
+        gross_pnl_idr = pos.shares * (float(raw_exit_px) - pos.raw_entry_price)
+        slippage_idr = pos.shares * (
+            (pos.entry_price - pos.raw_entry_price) + (float(raw_exit_px) - float(exit_px))
+        )
+        total_cost_friction_idr = pos.buy_fee_idr + sell_fee_idr + slippage_idr
+
         risk_per_share = (
             (pos.entry_price - pos.initial_stop)
             + pos.entry_price * buy_fee_rate
@@ -315,6 +389,18 @@ def run_walk_forward(
         )
         initial_risk_idr = pos.shares * risk_per_share
         r_mult = (net_pnl_idr / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+        gross_r = (gross_pnl_idr / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+        cost_r = (total_cost_friction_idr / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+        fee_r = ((pos.buy_fee_idr + sell_fee_idr) / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+        slippage_r = (slippage_idr / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+
+        raw_stop_dist = max(pos.entry_price - pos.initial_stop, 1e-9)
+        stop_dist_pct = (pos.entry_price - pos.initial_stop) / pos.entry_price * 100.0 if pos.entry_price > 0 else 0.0
+        cost_per_share = total_cost_friction_idr / pos.shares if pos.shares > 0 else 0.0
+        cost_pct_stop = (cost_per_share / raw_stop_dist * 100.0) if raw_stop_dist > 0 else 0.0
+
+        mfe_r = (pos.shares * max(0.0, pos.max_fav_price - pos.entry_price) / initial_risk_idr) if initial_risk_idr > 0 else 0.0
+        mae_r = (pos.shares * max(0.0, pos.entry_price - pos.min_adv_price) / initial_risk_idr) if initial_risk_idr > 0 else 0.0
 
         closed_trades.append(
             ClosedTrade(
@@ -332,9 +418,24 @@ def run_walk_forward(
                 buy_fee_idr=round(pos.buy_fee_idr, 2),
                 sell_fee_idr=round(sell_fee_idr, 2),
                 net_pnl_idr=round(net_pnl_idr, 2),
-                r_multiple=round(r_mult, 4),
+                r_multiple=round(r_mult, 6),
                 holding_days=max(1, pos.bars_held),
                 exit_reason=reason,
+                raw_entry_price=round(pos.raw_entry_price, 2),
+                raw_exit_price=round(float(raw_exit_px), 2),
+                gross_pnl_idr=round(gross_pnl_idr, 2),
+                slippage_idr=round(slippage_idr, 2),
+                total_cost_friction_idr=round(total_cost_friction_idr, 2),
+                gross_r=round(gross_r, 6),
+                cost_r=round(cost_r, 6),
+                fee_r=round(fee_r, 6),
+                slippage_r=round(slippage_r, 6),
+                stop_distance_pct=round(stop_dist_pct, 3),
+                cost_pct_of_stop=round(cost_pct_stop, 3),
+                tick_band=classify_idx_tick_band(pos.entry_price),
+                avg_turnover_20d_idr=round(pos.avg_turnover_20d_idr, 2),
+                mfe_r=round(mfe_r, 4),
+                mae_r=round(mae_r, 4),
             )
         )
 
@@ -350,11 +451,11 @@ def run_walk_forward(
             if row_i is None:
                 continue
 
-            row = clean_frames[ticker].iloc[row_i]
-            o_px = float(row["Open"])
-            h_px = float(row["High"])
-            l_px = float(row["Low"])
-            prev_c = float(clean_frames[ticker]["Close"].iloc[row_i - 1]) if row_i > 0 else o_px
+            arrs = arrays_by_ticker[ticker]
+            o_px = float(arrs["Open"][row_i])
+            h_px = float(arrs["High"][row_i])
+            l_px = float(arrs["Low"][row_i])
+            prev_c = float(arrs["Close"][row_i - 1]) if row_i > 0 else o_px
 
             _, arb_px = idx_ara_arb_limits(prev_c)
             is_arb_locked = cfg.enable_ara_arb and (o_px == h_px == l_px) and (l_px <= arb_px)
@@ -362,18 +463,23 @@ def run_walk_forward(
             if pos.pending_forced_exit or o_px <= pos.current_stop:
                 if is_arb_locked:
                     pos.pending_forced_exit = True
+                    pos.min_adv_price = min(pos.min_adv_price, l_px)
                     continue
                 fill_exit = apply_sell_slippage(o_px, cfg.slippage_ticks, floor_low=l_px)
+                pos.max_fav_price = max(pos.max_fav_price, fill_exit)
+                pos.min_adv_price = min(pos.min_adv_price, fill_exit)
                 reason = "arb_unlock_stop" if pos.pending_forced_exit else "gap_stop"
                 pos.bars_held += 1
-                _close_position(pos, cur_date, fill_exit, reason)
+                _close_position(pos, cur_date, fill_exit, o_px, reason)
                 del open_positions[ticker]
                 continue
 
             if o_px >= pos.target_price:
                 fill_exit = apply_sell_slippage(o_px, cfg.slippage_ticks, floor_low=l_px)
+                pos.max_fav_price = max(pos.max_fav_price, fill_exit)
+                pos.min_adv_price = min(pos.min_adv_price, fill_exit)
                 pos.bars_held += 1
-                _close_position(pos, cur_date, fill_exit, "gap_target")
+                _close_position(pos, cur_date, fill_exit, o_px, "gap_target")
                 del open_positions[ticker]
                 continue
 
@@ -393,11 +499,12 @@ def run_walk_forward(
                     skipped_signals += 1
                     continue
 
-                row = clean_frames[ticker].iloc[row_i]
-                o_px = float(row["Open"])
-                h_px = float(row["High"])
-                l_px = float(row["Low"])
-                prev_c = float(clean_frames[ticker]["Close"].iloc[row_i - 1]) if row_i > 0 else o_px
+                arrs = arrays_by_ticker[ticker]
+                o_px = float(arrs["Open"][row_i])
+                h_px = float(arrs["High"][row_i])
+                l_px = float(arrs["Low"][row_i])
+                c_px = float(arrs["Close"][row_i])
+                prev_c = float(arrs["Close"][row_i - 1]) if row_i > 0 else o_px
 
                 if cfg.enable_ara_arb:
                     ara_px, arb_px = idx_ara_arb_limits(prev_c)
@@ -448,6 +555,7 @@ def run_walk_forward(
                     strategy=sig.strategy,
                     signal_date=pend.signal_date,
                     entry_date=cur_date,
+                    raw_entry_price=o_px,
                     entry_price=fill_entry,
                     initial_stop=sig.stop_loss,
                     current_stop=sig.stop_loss,
@@ -457,10 +565,13 @@ def run_walk_forward(
                     buy_fee_idr=buy_fee_idr,
                     total_cost_idr=total_cost,
                     max_holding_days=max(1, sig.max_holding_days),
+                    avg_turnover_20d_idr=pend.avg_turnover_20d_idr,
+                    max_fav_price=fill_entry,
+                    min_adv_price=fill_entry,
                     trailing_atr_mult=sig.trailing_atr_mult,
-                    highest_close=float(row["Close"]),
+                    highest_close=c_px,
                     bars_held=0,
-                    last_close=float(row["Close"]),
+                    last_close=c_px,
                     entered_today=True,
                 )
 
@@ -473,12 +584,12 @@ def run_walk_forward(
             if row_i is None:
                 continue
 
-            row = clean_frames[ticker].iloc[row_i]
-            o_px = float(row["Open"])
-            h_px = float(row["High"])
-            l_px = float(row["Low"])
-            c_px = float(row["Close"])
-            prev_c = float(clean_frames[ticker]["Close"].iloc[row_i - 1]) if row_i > 0 else o_px
+            arrs = arrays_by_ticker[ticker]
+            o_px = float(arrs["Open"][row_i])
+            h_px = float(arrs["High"][row_i])
+            l_px = float(arrs["Low"][row_i])
+            c_px = float(arrs["Close"][row_i])
+            prev_c = float(arrs["Close"][row_i - 1]) if row_i > 0 else o_px
 
             pos.bars_held += 1
             pos.last_close = c_px
@@ -490,33 +601,41 @@ def run_walk_forward(
             if l_px <= pos.current_stop:
                 if is_arb_locked:
                     pos.pending_forced_exit = True
+                    pos.min_adv_price = min(pos.min_adv_price, l_px)
                 else:
                     exit_base = min(o_px, pos.current_stop) if o_px <= pos.current_stop else pos.current_stop
                     fill_exit = apply_sell_slippage(exit_base, cfg.slippage_ticks, floor_low=l_px)
+                    pos.max_fav_price = max(pos.max_fav_price, o_px)
+                    pos.min_adv_price = min(pos.min_adv_price, fill_exit)
                     reason = "gap_stop" if o_px < pos.current_stop else "stop"
-                    _close_position(pos, cur_date, fill_exit, reason)
+                    _close_position(pos, cur_date, fill_exit, exit_base, reason)
                     del open_positions[ticker]
                     continue
 
             if h_px >= pos.target_price:
                 fill_exit = apply_sell_slippage(pos.target_price, cfg.slippage_ticks, floor_low=l_px)
-                _close_position(pos, cur_date, fill_exit, "target")
+                pos.max_fav_price = max(pos.max_fav_price, fill_exit)
+                pos.min_adv_price = min(pos.min_adv_price, l_px)
+                _close_position(pos, cur_date, fill_exit, pos.target_price, "target")
                 del open_positions[ticker]
                 continue
+
+            pos.max_fav_price = max(pos.max_fav_price, h_px)
+            pos.min_adv_price = min(pos.min_adv_price, l_px)
 
             if pos.bars_held >= pos.max_holding_days:
                 if is_arb_locked:
                     pos.pending_forced_exit = True
                 else:
                     fill_exit = apply_sell_slippage(c_px, cfg.slippage_ticks, floor_low=l_px)
-                    _close_position(pos, cur_date, fill_exit, "time_stop")
+                    _close_position(pos, cur_date, fill_exit, c_px, "time_stop")
                     del open_positions[ticker]
                     continue
 
             # Optional ATR trailing stop updates at close for D+1 onward
             pos.entered_today = False
             if pos.trailing_atr_mult and pos.trailing_atr_mult > 0:
-                atr_val = float(atr_by_ticker[ticker][row_i])
+                atr_val = float(arrs["ATR"][row_i])
                 if not math.isnan(atr_val) and atr_val > 0:
                     pos.highest_close = max(pos.highest_close, c_px)
                     trail_candidate = snap_to_idx_tick(pos.highest_close - pos.trailing_atr_mult * atr_val, "floor")
@@ -545,6 +664,7 @@ def run_walk_forward(
             if row_i is None:
                 continue
 
+            eligible_bar_count += 1
             best_sig: Signal | None = None
             for strat in strategies:
                 prep_df = prep_map[(strat.name, ticker)]
@@ -553,14 +673,23 @@ def run_walk_forward(
                     if best_sig is None or sig.risk_reward_ratio > best_sig.risk_reward_ratio:
                         best_sig = sig
             if best_sig is not None:
-                pending_signals.append(_PendingSignal(ticker=ticker, signal=best_sig, signal_date=cur_date))
+                raw_signals_emitted += 1
+                avg_to = float(arrays_by_ticker[ticker]["Turnover20"][row_i])
+                pending_signals.append(
+                    _PendingSignal(
+                        ticker=ticker,
+                        signal=best_sig,
+                        signal_date=cur_date,
+                        avg_turnover_20d_idr=0.0 if math.isnan(avg_to) else avg_to,
+                    )
+                )
 
     # Liquidate any remaining open positions on the final mark-to-market date (clean split isolation)
     final_date = all_dates[-1]
     for ticker in list(open_positions.keys()):
         pos = open_positions[ticker]
         fill_exit = apply_sell_slippage(pos.last_close, cfg.slippage_ticks)
-        _close_position(pos, final_date, fill_exit, "end_of_test")
+        _close_position(pos, final_date, fill_exit, pos.last_close, "end_of_test")
         del open_positions[ticker]
     if equity_curve:
         equity_curve[-1]["equity_idr"] = round(cash_idr, 2)
@@ -599,6 +728,8 @@ def run_walk_forward(
         "by_year": by_year,
         "equity_curve": sampled_eq,
         "skipped_signals": skipped_signals,
+        "raw_signals_emitted": raw_signals_emitted,
+        "eligible_bar_count": eligible_bar_count,
         "trades": [asdict(t) for t in closed_trades],
     }
 
@@ -606,12 +737,13 @@ def run_walk_forward(
 def _compute_split_dates(
     frames: dict[str, pd.DataFrame],
     in_sample_ratio: float,
+    already_normalized: bool = False,
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """Return (active_start, is_end, oos_start, overall_end) dates after indicator warmup."""
     all_dates_set: set[str] = set()
     max_len = 0
     for df in (frames or {}).values():
-        norm = _normalize_frame_with_date(df)
+        norm = df if already_normalized else _normalize_frame_with_date(df)
         if not norm.empty:
             all_dates_set.update(norm["Date"].tolist())
             max_len = max(max_len, len(norm))
@@ -641,12 +773,18 @@ def run_backtest(
     strategy_key: str | None = None,
     period: str = "5y",
     is_tuned: bool = False,
+    precomputed_env: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run In-Sample (earlier 60%), Out-of-Sample (last 40%), and Overall walk-forward backtests."""
     cfg = config or BacktestConfig()
-    active_start, is_end, oos_start, overall_end = _compute_split_dates(frames, cfg.in_sample_ratio)
+    env = precomputed_env if precomputed_env is not None else prepare_walk_forward_env(frames)
+    active_start, is_end, oos_start, overall_end = _compute_split_dates(
+        env["clean_frames"],
+        cfg.in_sample_ratio,
+        already_normalized=True,
+    )
 
-    prepared_cache: dict[tuple[str, str], pd.DataFrame] = {}
+    prepared_cache: dict[tuple[str, str], Any] = {}
     is_res = run_walk_forward(
         strategies,
         frames,
@@ -654,6 +792,7 @@ def run_backtest(
         signal_start_date=active_start,
         signal_end_date=is_end,
         prepared_cache=prepared_cache,
+        precomputed_env=env,
     )
     oos_res = run_walk_forward(
         strategies,
@@ -662,6 +801,7 @@ def run_backtest(
         signal_start_date=oos_start,
         signal_end_date=overall_end,
         prepared_cache=prepared_cache,
+        precomputed_env=env,
     )
     overall_res = run_walk_forward(
         strategies,
@@ -670,6 +810,7 @@ def run_backtest(
         signal_start_date=active_start,
         signal_end_date=overall_end,
         prepared_cache=prepared_cache,
+        precomputed_env=env,
     )
 
     s_key = strategy_key or (strategies[0].name if len(strategies) == 1 else "all")
@@ -885,66 +1026,205 @@ def save_backtest_json(
     return out_path
 
 
+def _compact_summary_block(
+    split_doc: dict[str, Any],
+    strategy_name: str,
+    window_start: str | None,
+    window_end: str | None,
+    fallback_top_level: bool,
+) -> dict[str, Any]:
+    by_s = split_doc.get("by_strategy") or {}
+    if strategy_name in by_s:
+        src = dict(by_s[strategy_name])
+    elif fallback_top_level:
+        src = split_doc
+    else:
+        src = {}
+    return {
+        "window_start": window_start or "",
+        "window_end": window_end or "",
+        "trade_count": int(src.get("trade_count") or 0),
+        "win_rate_pct": float(src.get("win_rate_pct") or 0.0),
+        "avg_r": float(src.get("avg_r") or 0.0),
+        "expectancy_r": float(src.get("expectancy_r") or 0.0),
+        "profit_factor": src.get("profit_factor"),
+        "avg_holding_days": float(src.get("avg_holding_days") or 0.0),
+        "low_sample_warning": bool(src.get("low_sample_warning", int(src.get("trade_count") or 0) < 30)),
+    }
+
+
+def save_backtest_summary(
+    report: dict[str, Any],
+    summaries_dir: Path | None = None,
+) -> list[Path]:
+    """Write lightweight tracked summary files ``backtest_summaries/<strategy>.json`` (no trade arrays)."""
+    if report.get("is_tuned"):
+        return []
+
+    out_dir = summaries_dir or DEFAULT_SUMMARIES_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    split = report.get("split") or {}
+    strats = [str(s) for s in (report.get("strategies") or []) if str(s).strip()]
+    if not strats and report.get("strategy") and report.get("strategy") != "all":
+        strats = [str(report["strategy"])]
+
+    written: list[Path] = []
+    for s_name in strats:
+        fallback = report.get("strategy") == s_name or len(strats) == 1
+        summary_doc = {
+            "schema_version": "1.0",
+            "kind": "backtest_summary",
+            "generated_at": report.get("generated_at", ""),
+            "as_of": report.get("as_of", ""),
+            "strategy": s_name,
+            "universe": report.get("universe", "IDX80"),
+            "period": report.get("period", "5y"),
+            "is_tuned": False,
+            "split": split,
+            "in_sample": _compact_summary_block(
+                report.get("in_sample") or {},
+                s_name,
+                split.get("active_start"),
+                split.get("in_sample_end"),
+                fallback,
+            ),
+            "out_of_sample": _compact_summary_block(
+                report.get("out_of_sample") or {},
+                s_name,
+                split.get("out_of_sample_start"),
+                split.get("end"),
+                fallback,
+            ),
+            "overall": _compact_summary_block(
+                report.get("overall") or {},
+                s_name,
+                split.get("active_start"),
+                split.get("end"),
+                fallback,
+            ),
+        }
+        out_path = out_dir / f"{s_name}.json"
+        out_path.write_text(json.dumps(sanitize_json(summary_doc), indent=2, ensure_ascii=False), encoding="utf-8")
+        written.append(out_path)
+    return written
+
+
+def _parse_stats_doc(doc: dict[str, Any], strategy_name: str, source_name: str) -> dict[str, Any] | None:
+    if not isinstance(doc, dict) or doc.get("is_tuned"):
+        return None
+    split = doc.get("split") or {}
+    oos = doc.get("out_of_sample") or {}
+    ins = doc.get("in_sample") or {}
+    overall = doc.get("overall") or {}
+
+    def _extract_block(split_doc: dict[str, Any], w_start: str | None, w_end: str | None) -> dict[str, Any]:
+        by_s = split_doc.get("by_strategy") or {}
+        if strategy_name in by_s:
+            blk = dict(by_s[strategy_name])
+        elif doc.get("strategy") == strategy_name or doc.get("kind") == "backtest_summary":
+            blk = {
+                "trade_count": split_doc.get("trade_count", 0),
+                "win_rate_pct": split_doc.get("win_rate_pct", 0.0),
+                "avg_r": split_doc.get("avg_r", 0.0),
+                "expectancy_r": split_doc.get("expectancy_r", 0.0),
+                "profit_factor": split_doc.get("profit_factor"),
+                "avg_holding_days": split_doc.get("avg_holding_days", 0.0),
+                "low_sample_warning": split_doc.get("low_sample_warning", True),
+            }
+        else:
+            return {}
+        blk["window_start"] = str(split_doc.get("window_start") or w_start or "")
+        blk["window_end"] = str(split_doc.get("window_end") or w_end or "")
+        return blk
+
+    ins_block = _extract_block(ins, split.get("active_start"), split.get("in_sample_end"))
+    oos_block = _extract_block(oos, split.get("out_of_sample_start"), split.get("end"))
+    overall_block = _extract_block(overall, split.get("active_start"), split.get("end"))
+
+    chosen = oos_block if (oos_block.get("trade_count", 0) or 0) > 0 else overall_block
+    if not chosen:
+        return None
+    split_label = "out_of_sample" if chosen is oos_block else "overall"
+    return {
+        "strategy": strategy_name,
+        "universe": doc.get("universe", "IDX80"),
+        "as_of": doc.get("as_of", ""),
+        "split_label": split_label,
+        "window_start": chosen.get("window_start", ""),
+        "window_end": chosen.get("window_end", ""),
+        "trade_count": int(chosen.get("trade_count") or 0),
+        "win_rate_pct": float(chosen.get("win_rate_pct") or 0.0),
+        "avg_r": float(chosen.get("avg_r") or 0.0),
+        "expectancy_r": float(chosen.get("expectancy_r") or 0.0),
+        "profit_factor": chosen.get("profit_factor"),
+        "low_sample_warning": bool(chosen.get("low_sample_warning", int(chosen.get("trade_count") or 0) < 30)),
+        "in_sample": ins_block,
+        "out_of_sample": oos_block,
+        "overall": overall_block,
+        "source_file": source_name,
+    }
+
+
 def load_latest_backtest_stats(
     strategy_name: str,
     data_dir: Path | None = None,
+    summaries_dir: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Load the most recent backtest stats block for ``strategy_name`` (OOS preferred over overall)."""
-    bt_dir = (data_dir or DEFAULT_DATA_DIR) / "backtests"
-    if not bt_dir.exists() or not bt_dir.is_dir():
+    """Load untuned backtest stats for ``strategy_name`` from tracked ``backtest_summaries/`` or ``data/backtests/``."""
+    summary_candidates: list[Path] = []
+    if summaries_dir is not None:
+        summary_candidates.append(summaries_dir / f"{strategy_name}.json")
+    elif data_dir is None:
+        summary_candidates.append(DEFAULT_SUMMARIES_DIR / f"{strategy_name}.json")
+
+    backtest_dirs: list[Path] = []
+    if data_dir is not None:
+        backtest_dirs.append(data_dir / "backtests")
+    else:
+        backtest_dirs.append(DEFAULT_DATA_DIR / "backtests")
+        if summaries_dir is None:
+            summary_candidates.append(DEFAULT_SUMMARIES_DIR / f"{strategy_name}.json")
+
+    def _try_summary_paths() -> dict[str, Any] | None:
+        for p in summary_candidates:
+            if p.exists() and p.is_file():
+                try:
+                    doc = json.loads(p.read_text(encoding="utf-8"))
+                    parsed = _parse_stats_doc(doc, strategy_name, p.name)
+                    if parsed:
+                        return parsed
+                except Exception:  # noqa: BLE001
+                    continue
         return None
 
-    candidates = sorted(
-        list(bt_dir.glob(f"{strategy_name}_*.json")) + list(bt_dir.glob("all_*.json")),
-        key=lambda p: (p.name.startswith(f"{strategy_name}_"), p.stat().st_mtime, p.name),
-        reverse=True,
-    )
-    for path in candidates:
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            continue
-        if doc.get("is_tuned"):
-            continue
-        oos = doc.get("out_of_sample") or {}
-        overall = doc.get("overall") or {}
+    def _try_backtest_dirs() -> dict[str, Any] | None:
+        for bt_dir in backtest_dirs:
+            if not bt_dir.exists() or not bt_dir.is_dir():
+                continue
+            candidates = sorted(
+                list(bt_dir.glob(f"{strategy_name}_*.json")) + list(bt_dir.glob("all_*.json")),
+                key=lambda p: (p.name.startswith(f"{strategy_name}_"), p.stat().st_mtime, p.name),
+                reverse=True,
+            )
+            for path in candidates:
+                try:
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                parsed = _parse_stats_doc(doc, strategy_name, path.name)
+                if parsed:
+                    return parsed
+        return None
 
-        def _extract_block(split_doc: dict[str, Any]) -> dict[str, Any]:
-            by_s = split_doc.get("by_strategy") or {}
-            if strategy_name in by_s:
-                return dict(by_s[strategy_name])
-            if doc.get("strategy") == strategy_name:
-                return {
-                    "trade_count": split_doc.get("trade_count", 0),
-                    "win_rate_pct": split_doc.get("win_rate_pct", 0.0),
-                    "avg_r": split_doc.get("avg_r", 0.0),
-                    "expectancy_r": split_doc.get("expectancy_r", 0.0),
-                    "profit_factor": split_doc.get("profit_factor", 0.0),
-                    "avg_holding_days": split_doc.get("avg_holding_days", 0.0),
-                    "low_sample_warning": split_doc.get("low_sample_warning", True),
-                }
-            return {}
+    # Default (no overrides) and explicit summaries_dir prefer tracked summaries first.
+    if summaries_dir is not None or data_dir is None:
+        res = _try_summary_paths()
+        if res is not None:
+            return res
+        return _try_backtest_dirs()
 
-        oos_block = _extract_block(oos)
-        overall_block = _extract_block(overall)
-        chosen = oos_block if (oos_block.get("trade_count", 0) or 0) > 0 else overall_block
-        if not chosen:
-            continue
-        split_label = "out_of_sample" if chosen is oos_block else "overall"
-        return {
-            "strategy": strategy_name,
-            "universe": doc.get("universe", "IDX80"),
-            "as_of": doc.get("as_of", ""),
-            "split_label": split_label,
-            "trade_count": int(chosen.get("trade_count") or 0),
-            "win_rate_pct": float(chosen.get("win_rate_pct") or 0.0),
-            "avg_r": float(chosen.get("avg_r") or 0.0),
-            "expectancy_r": float(chosen.get("expectancy_r") or 0.0),
-            "profit_factor": chosen.get("profit_factor"),
-            "low_sample_warning": bool(chosen.get("low_sample_warning", True)),
-            "in_sample": _extract_block(doc.get("in_sample") or {}),
-            "out_of_sample": oos_block,
-            "overall": overall_block,
-            "source_file": path.name,
-        }
+    # When an explicit data_dir (e.g., isolated test temp dir) is given, check it before repo fallback.
+    res = _try_backtest_dirs()
+    if res is not None:
+        return res
     return None
