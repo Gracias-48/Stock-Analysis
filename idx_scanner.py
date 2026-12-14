@@ -275,26 +275,25 @@ def scan_frames(
     }
 
 
-def scan_idx_market(
-    universe: str = "idx80",
-    symbols: list[str] | None = None,
-    min_price: float = 100.0,
-    min_turnover_idr: float = 5_000_000_000.0,
-) -> dict[str, Any]:
-    """Fetch 3mo daily data via batch yf.download and run rule-based IDX scanner."""
+def resolve_universe_tickers(universe: str = "idx80", symbols: list[str] | None = None) -> list[str]:
+    """Resolve list of IDX tickers (without .JK suffix) from universe name or custom symbols."""
     if symbols:
-        target_tickers = [s.strip().upper().removesuffix(".JK") for s in symbols if s.strip()]
-    elif universe.lower() == "lq45":
-        target_tickers = list(LQ45_SUBSET)
-    else:
-        target_tickers = list(IDX80_UNIVERSE.keys())
+        return [s.strip().upper().removesuffix(".JK") for s in symbols if s.strip()]
+    if universe.lower() == "lq45":
+        return list(LQ45_SUBSET)
+    return list(IDX80_UNIVERSE.keys())
 
-    tickers_jk = [f"{t}.JK" for t in target_tickers]
-    log.info("Scanning %d IDX stocks (%s)...", len(tickers_jk), universe.upper())
 
+def download_idx_frames(tickers: list[str], period: str = "3mo") -> dict[str, pd.DataFrame]:
+    """Download daily OHLCV DataFrames via batch yf.download using shared scanner logic."""
+    clean_tickers = [t.strip().upper().removesuffix(".JK") for t in tickers if t.strip()]
+    if not clean_tickers:
+        return {}
+
+    tickers_jk = [f"{t}.JK" for t in clean_tickers]
     raw_df = yf.download(
         tickers_jk,
-        period="3mo",
+        period=period,
         interval="1d",
         group_by="ticker",
         auto_adjust=False,
@@ -304,12 +303,22 @@ def scan_idx_market(
 
     single = len(tickers_jk) == 1
     frames: dict[str, pd.DataFrame] = {}
-    for ticker, sym_jk in zip(target_tickers, tickers_jk):
+    for ticker, sym_jk in zip(clean_tickers, tickers_jk):
         sub = _extract_ticker_df(raw_df, sym_jk, single)
-        if sub is not None and not sub.empty:
-            frames[ticker] = sub
-        else:
-            frames[ticker] = pd.DataFrame()
+        frames[ticker] = sub if (sub is not None and not sub.empty) else pd.DataFrame()
+    return frames
+
+
+def scan_idx_market(
+    universe: str = "idx80",
+    symbols: list[str] | None = None,
+    min_price: float = 100.0,
+    min_turnover_idr: float = 5_000_000_000.0,
+) -> dict[str, Any]:
+    """Fetch 3mo daily data via batch yf.download and run rule-based IDX scanner."""
+    target_tickers = resolve_universe_tickers(universe=universe, symbols=symbols)
+    log.info("Scanning %d IDX stocks (%s)...", len(target_tickers), universe.upper())
+    frames = download_idx_frames(target_tickers, period="3mo")
 
     result = scan_frames(
         frames,

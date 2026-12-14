@@ -27,6 +27,7 @@ import idx_quant as iq  # noqa: E402
 import idx_scanner as isc  # noqa: E402
 import paper_ledger as pl  # noqa: E402
 import pandas as pd  # noqa: E402
+import backtest as bt  # noqa: E402
 import strategies as st_mod  # noqa: E402
 import strategies.base as sb  # noqa: E402
 import strategies.levels as sl  # noqa: E402
@@ -1362,6 +1363,198 @@ class StrategiesTest(unittest.TestCase):
         self.assertEqual(len(st_mod.get_registered_strategies()), 2)
         self.assertEqual(st_mod.resolve_strategies("pullback")[0].name, "pullback_uptrend")
         self.assertEqual(st_mod.resolve_strategies("breakout")[0].name, "breakout_20d")
+
+
+class _ScriptedStrategy(sb.Strategy):
+    """Test helper strategy firing deterministically on explicitly scripted bar dates."""
+
+    name = "scripted_test"
+    display_name = "Scripted Test"
+
+    def __init__(self, triggers: dict[str, dict[str, float]], max_holding_days: int = 5) -> None:
+        self.triggers = triggers
+        self.max_holding_days = max_holding_days
+
+    def evaluate_at(self, prepared_df: pd.DataFrame, idx: int) -> sb.Signal | None:
+        if idx < 0 or idx >= len(prepared_df):
+            return None
+        row = prepared_df.iloc[idx]
+        dt = str(row["Date"])[:10] if "Date" in prepared_df.columns else str(prepared_df.index[idx])[:10]
+        spec = self.triggers.get(dt)
+        if not spec:
+            return None
+        return sb.build_normalized_signal(
+            strategy=self.name,
+            display_name=self.display_name,
+            entry_low=spec["entry_low"],
+            entry_high=spec["entry_high"],
+            stop_loss=spec["stop_loss"],
+            target_price=spec["target_price"],
+            current_price=float(row["Close"]),
+            atr=20.0,
+            rationale=["Scripted signal"],
+            invalidation="Tutup di bawah stop",
+            max_holding_days=self.max_holding_days,
+        )
+
+
+class BacktestEngineTest(unittest.TestCase):
+    @staticmethod
+    def _make_df(rows: list[tuple[str, float, float, float, float, float]]) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {"Date": d, "Open": o, "High": h, "Low": l, "Close": c, "Volume": v}
+                for d, o, h, l, c, v in rows
+            ]
+        )
+
+    def test_t_plus_1_open_filter_fees_lots_stop_first_and_gap_fill(self) -> None:
+        # 1. Exact fee math & target exit with 0 slippage
+        # Signal on D0 (2026-01-02), Open D1 = 1000 <= entry_high (1010) -> fills 1000
+        # Stop = 950 (risk/sh = 50 + 1000*0.0015 + 950*0.0025 = 53.875).
+        # Max risk on 100M @ 1% = 1,000,000 -> lots_risk = floor(1,000,000 / 5387.5) = 185 lots.
+        # Max pos 25% = 25,000,000 @ cost/lot (100,150) = 249 lots. So lots = 185 (18,500 shares).
+        # Exits on D2 at target = 1100.
+        df_fee = self._make_df([
+            ("2026-01-02", 1000.0, 1010.0, 990.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1000.0, 1040.0, 990.0, 1020.0, 1_000_000.0),
+            ("2026-01-06", 1030.0, 1120.0, 1020.0, 1110.0, 1_000_000.0),
+            ("2026-01-07", 1110.0, 1120.0, 1100.0, 1110.0, 1_000_000.0),
+        ])
+        strat_fee = _ScriptedStrategy({
+            "2026-01-02": {"entry_low": 990.0, "entry_high": 1010.0, "stop_loss": 950.0, "target_price": 1100.0}
+        })
+        cfg0 = bt.BacktestConfig(slippage_ticks=0, enable_ara_arb=False)
+        res = bt.run_walk_forward([strat_fee], {"BBRI": df_fee}, config=cfg0)
+        self.assertEqual(res["trade_count"], 1)
+        tr = res["trades"][0]
+        self.assertEqual(tr["signal_date"], "2026-01-02")
+        self.assertEqual(tr["entry_date"], "2026-01-05")
+        self.assertEqual(tr["exit_date"], "2026-01-06")
+        self.assertEqual(tr["lots"], 185)
+        self.assertEqual(tr["shares"], 18_500)
+        self.assertAlmostEqual(tr["buy_fee_idr"], 18_500 * 1000.0 * 0.0015, places=2)
+        self.assertAlmostEqual(tr["sell_fee_idr"], 18_500 * 1100.0 * 0.0025, places=2)
+        expected_pnl = (18_500 * 1100.0 * (1 - 0.0025)) - (18_500 * 1000.0 * (1 + 0.0015))
+        self.assertAlmostEqual(tr["net_pnl_idr"], expected_pnl, places=1)
+        self.assertEqual(tr["exit_reason"], "target")
+
+        # 2. Entry skipped when T+1 Open > entry_high
+        df_skip = self._make_df([
+            ("2026-01-02", 1000.0, 1010.0, 990.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1050.0, 1120.0, 1040.0, 1110.0, 1_000_000.0),
+            ("2026-01-06", 1110.0, 1120.0, 1100.0, 1110.0, 1_000_000.0),
+        ])
+        res_skip = bt.run_walk_forward([strat_fee], {"BBRI": df_skip}, config=cfg0)
+        self.assertEqual(res_skip["trade_count"], 0)
+        self.assertEqual(res_skip["skipped_signals"], 1)
+
+        # 3. Stop-first on wide bar touching both stop and target + gap-down open fill below stop
+        df_stop_first = self._make_df([
+            ("2026-01-02", 1000.0, 1010.0, 990.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1000.0, 1150.0, 920.0, 1120.0, 1_000_000.0),  # touches BOTH 950 stop and 1100 target!
+            ("2026-01-06", 1120.0, 1130.0, 1110.0, 1120.0, 1_000_000.0),
+        ])
+        res_sf = bt.run_walk_forward([strat_fee], {"BBRI": df_stop_first}, config=cfg0)
+        self.assertEqual(res_sf["trade_count"], 1)
+        self.assertEqual(res_sf["trades"][0]["exit_reason"], "stop")
+        self.assertEqual(res_sf["trades"][0]["exit_price"], 950.0)
+
+        # 4. Overnight gap down below stop fills at Open (880), NOT at stop (950)
+        df_gap = self._make_df([
+            ("2026-01-02", 1000.0, 1010.0, 990.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1000.0, 1010.0, 980.0, 990.0, 1_000_000.0),
+            ("2026-01-06", 880.0, 900.0, 860.0, 890.0, 1_000_000.0),
+            ("2026-01-07", 890.0, 900.0, 880.0, 890.0, 1_000_000.0),
+        ])
+        res_gap = bt.run_walk_forward([strat_fee], {"BBRI": df_gap}, config=cfg0)
+        self.assertEqual(res_gap["trades"][0]["exit_reason"], "gap_stop")
+        self.assertEqual(res_gap["trades"][0]["exit_price"], 880.0)
+
+    def test_ara_arb_locks_one_position_per_ticker_and_time_stop(self) -> None:
+        # ARB lock on 2026-01-06 (prev close=1000 -> ARB=750, O=H=L=C=750) prevents exit until 2026-01-07 Open (700)
+        strat = _ScriptedStrategy({
+            "2026-01-02": {"entry_low": 990.0, "entry_high": 1010.0, "stop_loss": 950.0, "target_price": 1200.0},
+            "2026-01-05": {"entry_low": 990.0, "entry_high": 1010.0, "stop_loss": 950.0, "target_price": 1200.0},
+        }, max_holding_days=3)
+        df_arb = self._make_df([
+            ("2026-01-02", 1000.0, 1010.0, 990.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1000.0, 1015.0, 985.0, 1000.0, 1_000_000.0),  # enters; max 1 pos ignores 01-05 signal
+            ("2026-01-06", 750.0, 750.0, 750.0, 750.0, 10_000.0),        # -25% ARB lock! Cannot sell
+            ("2026-01-07", 700.0, 720.0, 695.0, 710.0, 1_000_000.0),     # ARB opens -> forced exit at Open 700
+        ])
+        cfg = bt.BacktestConfig(slippage_ticks=0, enable_ara_arb=True)
+        res = bt.run_walk_forward([strat], {"BBRI": df_arb}, config=cfg)
+        self.assertEqual(res["trade_count"], 1)
+        self.assertEqual(res["trades"][0]["exit_date"], "2026-01-07")
+        self.assertEqual(res["trades"][0]["exit_price"], 700.0)
+        self.assertEqual(res["trades"][0]["exit_reason"], "arb_unlock_stop")
+
+        # ARA lock on entry morning skips entry; Time stop triggers on day N if neither stop nor target hit
+        strat_ts = _ScriptedStrategy({
+            "2026-01-02": {"entry_low": 990.0, "entry_high": 1260.0, "stop_loss": 950.0, "target_price": 1350.0},
+            "2026-01-06": {"entry_low": 990.0, "entry_high": 1020.0, "stop_loss": 950.0, "target_price": 1200.0},
+        }, max_holding_days=2)
+        df_ts = self._make_df([
+            ("2026-01-02", 1000.0, 1005.0, 995.0, 1000.0, 1_000_000.0),
+            ("2026-01-05", 1250.0, 1250.0, 1250.0, 1250.0, 10_000.0),    # +25% ARA lock -> entry skipped
+            ("2026-01-06", 1000.0, 1005.0, 995.0, 1000.0, 1_000_000.0),  # 2nd signal on 01-06
+            ("2026-01-07", 1000.0, 1020.0, 990.0, 1010.0, 1_000_000.0),  # hold day 1
+            ("2026-01-08", 1010.0, 1030.0, 995.0, 1025.0, 1_000_000.0),  # hold day 2 -> time_stop @ Close 1025
+        ])
+        res_ts = bt.run_walk_forward([strat_ts], {"BBRI": df_ts}, config=cfg)
+        self.assertEqual(res_ts["trade_count"], 1)
+        self.assertEqual(res_ts["trades"][0]["exit_reason"], "time_stop")
+        self.assertEqual(res_ts["trades"][0]["exit_price"], 1025.0)
+        self.assertEqual(res_ts["trades"][0]["holding_days"], 2)
+
+    def test_is_oos_split_cache_json_and_parameter_sweep(self) -> None:
+        df_brk = StrategiesTest._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
+        # Re-use Strategy signal via scripted dates inside both IS and OOS windows
+        dates = df_brk["Date"].tolist()
+        # With 230 rows -> warmup=200 -> active_dates = dates[200:] (30 bars), 60% IS = dates[200:218], 40% OOS = dates[218:]
+        strat = _ScriptedStrategy({
+            dates[202]: {"entry_low": 1900.0, "entry_high": 2050.0, "stop_loss": 1850.0, "target_price": 2200.0},
+            dates[220]: {"entry_low": 1900.0, "entry_high": 2050.0, "stop_loss": 1850.0, "target_price": 2200.0},
+        }, max_holding_days=3)
+
+        report = bt.run_backtest([strat], {"BBCA": df_brk}, universe="IDX80", strategy_key="scripted_test")
+        self.assertFalse(report["is_tuned"])
+        self.assertTrue(report["in_sample"]["low_sample_warning"])
+        self.assertGreaterEqual(report["in_sample"]["trade_count"], 1)
+        self.assertGreaterEqual(report["out_of_sample"]["trade_count"], 1)
+        md = bt.format_backtest_markdown(report)
+        self.assertIn("In-Sample (60%)", md)
+        self.assertIn("Out-of-Sample (40%)", md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Test disk cache fetcher called once, second load reads from CSV cache without calling fetcher
+            fetch_calls = 0
+
+            def fake_fetch(tickers: list[str], period: str) -> dict[str, pd.DataFrame]:
+                nonlocal fetch_calls
+                fetch_calls += 1
+                return {t: df_brk for t in tickers}
+
+            f1 = bt.load_cached_frames(["BBCA"], period="2y", cache_dir=tmp_path / "cache", fetcher=fake_fetch)
+            f2 = bt.load_cached_frames(["BBCA"], period="2y", cache_dir=tmp_path / "cache", fetcher=fake_fetch)
+            self.assertEqual(fetch_calls, 1)
+            self.assertEqual(len(f1["BBCA"]), len(f2["BBCA"]))
+
+            # Save backtest JSON & load_latest_backtest_stats
+            data_dir = tmp_path / "data"
+            saved_path = bt.save_backtest_json(report, data_dir=data_dir, run_date="2026-12-14")
+            self.assertTrue(saved_path.exists())
+            loaded = bt.load_latest_backtest_stats("scripted_test", data_dir=data_dir)
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded["split_label"], "out_of_sample")
+
+            # Parameter sweep marks output as tuned & tuned results are skipped by default in agent lookup
+            sweep_rep = bt.run_parameter_sweep(st_mod.Breakout20D(), {"BBCA": df_brk}, universe="IDX80")
+            self.assertTrue(sweep_rep["is_tuned"])
+            self.assertIn("TUNED DATA WARNING", bt.format_backtest_markdown(sweep_rep))
 
 
 if __name__ == "__main__":
