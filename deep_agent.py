@@ -49,6 +49,7 @@ from google.genai import types
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
+from backtest.engine import load_latest_backtest_stats
 from export_state import export_analysis_state
 from idx_quant import (
     DEFAULT_HORIZON_DAYS,
@@ -65,6 +66,7 @@ from idx_quant import (
     tag_news_headline,
     validate_and_normalize_plan,
 )
+from strategies import get_registered_strategies
 
 # --------------------------------------------------------------------------- #
 # Configuration & Setup
@@ -108,11 +110,27 @@ class TraderPlan(BaseModel):
     primary_risk: str = Field(description="Risiko penurunan utama dalam 1-2 kalimat")
 
 
+class TraderCommentary(BaseModel):
+    """Gemini commentary-only schema: explains strategy setup and applies news/risk veto without inventing prices."""
+
+    explanation: str = Field(description="Penjelasan singkat setup strategi dan konteks pasar (1-2 kalimat)")
+    key_catalyst: str = Field(description="Katalis pendorong utama (1 kalimat)")
+    primary_risk: str = Field(description="Risiko penurunan utama (1 kalimat)")
+    veto: bool = Field(default=False, description="True jika berita (UMA/suspensi/right issue dilutif/rugi berat) membuat setup tidak aman")
+    veto_reason: str = Field(default="", description="Alasan veto singkat jika veto=true, kosong jika false")
+
+
 class PortfolioDecision(BaseModel):
     rating: str = Field(description="Rating 5-tier: BUY, OVERWEIGHT, HOLD, UNDERWEIGHT, SELL")
     time_horizon: str = Field(description="Horizon investasi (e.g. 1-4 minggu / Swing Trade, 1-3 bulan / Position Trade)")
     allocation_advice: str = Field(description="Saran porsi alokasi modal (e.g. 5-10% dari total portofolio)")
     strategic_summary: str = Field(description="Kesimpulan strategis ringkas dalam 2-3 kalimat tajam")
+
+
+class PortfolioSummaryOnly(BaseModel):
+    """Gemini summary-only output; rating is locked by deterministic rules."""
+
+    strategic_summary: str = Field(description="Kesimpulan strategis ringkas dalam 2-3 kalimat tajam sesuai rating yang dikunci")
 
 
 def normalize_ticker(raw: str) -> tuple[str, str]:
@@ -151,6 +169,10 @@ class AgentState(TypedDict, total=False):
     macro_context: dict[str, Any]
     bull_thesis: str
     bear_thesis: str
+    strategy_signals: list[dict[str, Any]]
+    selected_signal: dict[str, Any] | None
+    strategy_backtest: dict[str, Any] | None
+    trigger_hints: list[str]
     trader_plan: dict[str, Any]
     risk_check: dict[str, Any]
     time_machine: dict[str, Any]
@@ -534,127 +556,218 @@ Output HANYA JSON murni tanpa markdown code block.
     return {"bull_thesis": bull_thesis, "bear_thesis": bear_thesis}
 
 
-def _parse_entry_bounds(entry_range: str, fallback_low: float, fallback_high: float, ref_price: float) -> tuple[float, float]:
-    nums: list[float] = []
-    for match in re.findall(r"(?:rp\.?\s*)?(\d[\d.,]*)", entry_range or "", flags=re.I):
-        val = parse_budget_str(match)
-        if val is not None and (0.25 * ref_price) <= val <= (2.5 * ref_price):
-            nums.append(val)
-    if len(nums) >= 2:
-        return min(nums[0], nums[1]), max(nums[0], nums[1])
-    if len(nums) == 1:
-        return nums[0], nums[0]
-    return fallback_low, fallback_high
+def select_best_signal(
+    signals: list[dict[str, Any]],
+    backtest_by_strategy: dict[str, dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Select active signal by best backtested expectancy (or highest R:R when no backtest exists)."""
+    if not signals:
+        return None, None
+    bt_map = backtest_by_strategy or {}
+
+    def _score(sig: dict[str, Any]) -> tuple[int, float, float]:
+        s_name = str(sig.get("strategy") or "")
+        bt = bt_map.get(s_name)
+        has_bt = 1 if (isinstance(bt, dict) and (bt.get("trade_count") or 0) > 0) else 0
+        exp = float(bt.get("expectancy_r") or 0.0) if has_bt else 0.0
+        rr = float(sig.get("risk_reward_ratio") or 0.0)
+        return (has_bt, exp, rr)
+
+    chosen = max(signals, key=_score)
+    chosen_bt = bt_map.get(str(chosen.get("strategy") or ""))
+    return chosen, chosen_bt
+
+
+def strategy_node(state: AgentState) -> dict[str, Any]:
+    """Run all registered deterministic strategies on ticker OHLCV and attach backtest stats."""
+    ticker = state["ticker"]
+    log.info("Evaluating deterministic strategies for %s...", ticker)
+    records = state.get("ohlcv_records") or []
+    if not records:
+        return {
+            "strategy_signals": [],
+            "selected_signal": None,
+            "strategy_backtest": None,
+            "trigger_hints": [],
+        }
+
+    df = pd.DataFrame(records)
+    active_signals: list[dict[str, Any]] = []
+    bt_by_strategy: dict[str, dict[str, Any]] = {}
+    trigger_hints: list[str] = []
+
+    for strat in get_registered_strategies():
+        sig = strat.evaluate(df)
+        if sig is not None:
+            sig_dict = sig.to_dict()
+            active_signals.append(sig_dict)
+            bt_stats = load_latest_backtest_stats(sig.strategy)
+            if bt_stats:
+                bt_by_strategy[sig.strategy] = bt_stats
+        else:
+            hint = strat.nearest_trigger_hint(df)
+            if hint:
+                trigger_hints.append(hint)
+
+    chosen, chosen_bt = select_best_signal(active_signals, bt_by_strategy)
+    return {
+        "strategy_signals": active_signals,
+        "selected_signal": chosen,
+        "strategy_backtest": chosen_bt,
+        "trigger_hints": trigger_hints,
+    }
+
+
+def _detect_news_risk_veto(news_items: list[dict[str, Any]] | None) -> tuple[bool, str]:
+    """Deterministic fallback safety veto for UMA, suspension, default/PKPU, or severe news risks."""
+    for item in news_items or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "")
+        tags = {str(t).upper() for t in (item.get("tags") or [])}
+        if "UMA/SUSPENSI" in tags or re.search(r"\b(?:suspensi|suspend|uma|unusual market|pkpu|gagal bayar|pailit)\b", title, re.I):
+            return True, f"Terdeteksi sentimen risiko regulasi/perdagangan pada berita: {title}"
+    return False, ""
+
+
+def _fmt_backtest_summary_id(bt: dict[str, Any] | None) -> str:
+    if not bt or not (bt.get("trade_count") or 0):
+        return "Belum ada data backtest tersimpan untuk strategi ini."
+    split_txt = "OOS" if bt.get("split_label") == "out_of_sample" else "Keseluruhan"
+    warn_txt = " (sampel < 30)" if bt.get("low_sample_warning") else ""
+    return (
+        f"Diuji pada {bt['trade_count']} transaksi ({split_txt}{warn_txt}), "
+        f"win rate {bt.get('win_rate_pct', 0.0):.1f}%, avg R {bt.get('avg_r', 0.0):+.2f}R "
+        f"(expectancy {bt.get('expectancy_r', 0.0):+.2f}R)."
+    )
 
 
 def trader_proposal_node(state: AgentState) -> dict[str, Any]:
     ticker = state["ticker"]
-    log.info("Research Manager & Trader generating Trade Proposal for %s...", ticker)
+    log.info("Research Manager & Trader assembling deterministic Trade Proposal for %s...", ticker)
     t = state.get("technical", {})
     price_missing = not is_num(t.get("price"))
     price = float(t["price"]) if not price_missing else 1000.0
     atr = float(t.get("atr_14") or price * 0.03)
-    sma20 = float(t.get("sma_20") or price)
-    w = state.get("watchlist_entry")
+    records = state.get("ohlcv_records") or []
+    news_items = state.get("news") or []
+    all_tags = sorted({tag for n in news_items for tag in (n.get("tags") or [])})
+    news_block = "\n".join(
+        f"- [{'/'.join(n.get('tags') or [])}] {n.get('title', '')}"
+        for n in news_items[:5]
+    ) or "- Belum ada berita spesifik terbaru."
 
-    prompt = f"""\
-Anda adalah Research Manager & Head Trader institusional. Berdasarkan data berikut, susun rencana perdagangan taktis konkret untuk {ticker}:
-- Harga Saat Ini: Rp {price}
-- ATR Volatilitas (14): Rp {atr:.1f}
-- SMA20: Rp {sma20:.1f}
-- Watchlist User Target: Buy Below: {w.get('buy_below') if w else 'N/A'}, Sell Above: {w.get('sell_above') if w else 'N/A'}, Stop Loss: {w.get('stop_loss') if w else 'N/A'}
-- Bull Thesis: {state.get('bull_thesis')}
-- Bear Thesis: {state.get('bear_thesis')}
+    signals = list(state.get("strategy_signals") or [])
+    trigger_hints = list(state.get("trigger_hints") or [])
+    risk_cfg = resolve_risk_config(state.get("budget_input"))
 
-Hasilkan output JSON valid sesuai schema berikut:
-{{
-  "action": "Akumulasi Beli / Buy on Weakness / Hold / Profit Taking",
-  "entry_range": "Rp ... - Rp ...",
-  "target_price": 0.0,
-  "stop_loss": 0.0,
-  "risk_reward_ratio": 2.5,
-  "key_catalyst": "Katalis pendorong utama (1 kalimat)",
-  "primary_risk": "Risiko utama yang harus dimitigasi (1 kalimat)"
-}}
-Target Price dan Stop Loss harus berupa angka floating point / integer bulat (tanpa Rp). Output HANYA JSON murni.
-"""
-    # Deterministic fallback plan
-    target_price = round(price + (1.8 * atr), 0)
-    stop_loss = round(price - (1.0 * atr), 0)
-    if not price_missing:
-        if w and is_num(w.get("sell_above")) and float(w["sell_above"]) > price:
-            target_price = float(w["sell_above"])
-        if w and is_num(w.get("stop_loss")) and float(w["stop_loss"]) < price:
-            stop_loss = float(w["stop_loss"])
+    det_veto, det_veto_reason = _detect_news_risk_veto(news_items)
 
-    upside = max(target_price - price, 1.0)
-    downside = max(price - stop_loss, 1.0)
-    rr_ratio = round(upside / downside, 2)
+    # Branch 1: Data failure fallback (only when price is missing or OHLCV history is too short without injected signals)
+    if price_missing or (len(records) < 30 and not signals):
+        if price_missing:
+            plan_dict = {
+                "action": "Fallback (Data Harga Tidak Tersedia)",
+                "strategy": None,
+                "strategy_display": None,
+                "has_active_setup": False,
+                "is_fallback": True,
+                "entry_range": "N/A (Data harga tidak tersedia)",
+                "entry_low": 0.0,
+                "entry_high": 0.0,
+                "entry_mid": 0.0,
+                "target_price": 0.0,
+                "stop_loss": 0.0,
+                "risk_reward_ratio": 0.0,
+                "rationale": [],
+                "invalidation": "",
+                "max_holding_days": 0,
+                "explanation": "Data harga pasar terkini gagal ditarik sehingga setup strategi tidak dapat dievaluasi.",
+                "key_catalyst": "Menunggu pemulihan feed harga Yahoo Finance.",
+                "primary_risk": "Ketidaktersediaan kuotasi harga menyulitkan validasi risiko.",
+                "veto": det_veto,
+                "veto_reason": det_veto_reason,
+                "nearest_trigger": "",
+            }
+            risk_check = {
+                "verdict": "BLOCK",
+                "reasons": ["Data harga pasar terkini tidak tersedia dari Yahoo Finance."],
+                "warnings": ([f"Veto Berita: {det_veto_reason}"] if det_veto else []),
+                "budget_idr": risk_cfg.budget_idr,
+                "is_custom_budget": risk_cfg.is_custom_budget,
+                "max_risk_pct": risk_cfg.max_risk_pct,
+                "max_risk_idr": risk_cfg.budget_idr * risk_cfg.max_risk_pct / 100.0,
+                "live_rr": 0.0,
+                "lots": 0,
+                "shares": 0,
+                "order_value_idr": 0.0,
+                "max_loss_idr": 0.0,
+                "limiting_factor": "data harga tidak tersedia",
+            }
+            return {"trader_plan": plan_dict, "risk_check": risk_check, "selected_signal": None, "strategy_backtest": None}
 
-    default_low = round(max(1.0, price - atr * 0.5), 0)
-    trader_plan = TraderPlan(
-        action="Data Harga Tidak Tersedia" if price_missing else ("Akumulasi Beli" if price <= (sma20 * 1.02) else "Hold / Buy on Pullback"),
-        entry_range=f"Rp {default_low:,.0f} - Rp {price:,.0f}",
-        target_price=target_price,
-        stop_loss=stop_loss,
-        risk_reward_ratio=rr_ratio,
-        key_catalyst="Peluang perbaikan margin dan momentum teknikal di atas batas support.",
-        primary_risk="Penembusan ke bawah level stop loss jika sentimen makro memburuk.",
-    )
-
-    if not price_missing:
-        try:
-            raw = call_gemini(prompt)
-            cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.M)
-            parsed = json.loads(cleaned)
-            trader_plan = TraderPlan.model_validate(parsed)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Trader proposal node failed; using deterministic fallback plan: %s", exc)
-
-    # Post-LLM deterministic enforcement: BEI Fraksi Harga + exact R:R + Lot Sizing
-    el_raw, eh_raw = _parse_entry_bounds(trader_plan.entry_range, default_low, price, price)
-    norm = validate_and_normalize_plan(
-        entry_low=el_raw,
-        entry_high=eh_raw,
-        target_price=trader_plan.target_price,
-        stop_loss=trader_plan.stop_loss,
-        current_price=price,
-        atr=atr,
-    )
-    plan_dict = trader_plan.model_dump()
-    if price_missing:
-        plan_dict.update({
-            "entry_range": "N/A (Harga pasar tidak tersedia)",
-            "entry_mid": 0.0,
-            "target_price": 0.0,
-            "stop_loss": 0.0,
-            "risk_reward_ratio": 0.0,
-        })
-        risk_cfg = resolve_risk_config(state.get("budget_input"))
-        risk_check = {
-            "verdict": "BLOCK",
-            "reasons": ["Data harga pasar terkini tidak tersedia dari Yahoo Finance."],
-            "warnings": [],
-            "budget_idr": risk_cfg.budget_idr,
-            "is_custom_budget": risk_cfg.is_custom_budget,
-            "max_risk_pct": risk_cfg.max_risk_pct,
-            "max_risk_idr": risk_cfg.budget_idr * risk_cfg.max_risk_pct / 100.0,
-            "live_rr": 0.0,
-            "lots": 0,
-            "shares": 0,
-            "order_value_idr": 0.0,
-            "max_loss_idr": 0.0,
-            "limiting_factor": "data harga tidak tersedia",
-        }
-    else:
-        plan_dict.update({
+        # Incomplete OHLCV (< 30 bars) deterministic ATR fallback, explicitly labeled
+        raw_tp = round(price + (1.8 * atr), 0)
+        raw_sl = round(max(1.0, price - (1.0 * atr)), 0)
+        raw_el = round(max(1.0, price - 0.5 * atr), 0)
+        norm = validate_and_normalize_plan(raw_el, price, raw_tp, raw_sl, current_price=price, atr=atr)
+        risk_check = size_idx_position(
+            entry_price=norm["entry_mid"],
+            stop_loss=norm["stop_loss"],
+            target_price=norm["target_price"],
+            current_price=price,
+            config=risk_cfg,
+        )
+        plan_dict = {
+            "action": "Fallback Deterministik ATR (Data OHLCV Tidak Lengkap)",
+            "strategy": "atr_fallback",
+            "strategy_display": "Fallback ATR (Data Historis < 30 Bar)",
+            "has_active_setup": True,
+            "is_fallback": True,
             "entry_range": norm["entry_range"],
+            "entry_low": norm["entry_low"],
+            "entry_high": norm["entry_high"],
             "entry_mid": norm["entry_mid"],
             "target_price": norm["target_price"],
             "stop_loss": norm["stop_loss"],
             "risk_reward_ratio": norm["risk_reward_ratio"],
-        })
-        risk_cfg = resolve_risk_config(state.get("budget_input"))
+            "rationale": [f"Mode fallback ATR digunakan karena bar OHLCV historis hanya {len(records)} (< 30 bar)."],
+            "invalidation": f"Penutupan di bawah batas Stop Loss fallback Rp {norm['stop_loss']:,.0f}.",
+            "max_holding_days": 10,
+            "explanation": "Menggunakan batas volatilitas ATR deterministik karena data historis belum mencukupi untuk sinyal SMA50/SMA200.",
+            "key_catalyst": "Menunggu kecukupan data historis dan konfirmasi katalis berita.",
+            "primary_risk": "Penembusan ke bawah stop loss volatilitas ATR.",
+            "veto": det_veto,
+            "veto_reason": det_veto_reason,
+            "nearest_trigger": "",
+        }
+        return {"trader_plan": plan_dict, "risk_check": risk_check, "selected_signal": None, "strategy_backtest": None}
+
+    # Branch 2: Active deterministic strategy signal(s)
+    if signals:
+        bt_map: dict[str, dict[str, Any]] = {}
+        for s in signals:
+            s_name = str(s.get("strategy") or "")
+            if s_name and s_name not in bt_map:
+                loaded_bt = (
+                    state.get("strategy_backtest")
+                    if isinstance(state.get("strategy_backtest"), dict) and state["strategy_backtest"].get("strategy") == s_name
+                    else load_latest_backtest_stats(s_name)
+                )
+                if loaded_bt:
+                    bt_map[s_name] = loaded_bt
+
+        chosen, chosen_bt = select_best_signal(signals, bt_map)
+        assert chosen is not None
+
+        norm = validate_and_normalize_plan(
+            entry_low=float(chosen["entry_low"]),
+            entry_high=float(chosen["entry_high"]),
+            target_price=float(chosen["target_price"]),
+            stop_loss=float(chosen["stop_loss"]),
+            current_price=price,
+            atr=atr,
+        )
         risk_check = size_idx_position(
             entry_price=norm["entry_mid"],
             stop_loss=norm["stop_loss"],
@@ -663,7 +776,141 @@ Target Price dan Stop Loss harus berupa angka floating point / integer bulat (ta
             config=risk_cfg,
         )
 
-    return {"trader_plan": plan_dict, "risk_check": risk_check}
+        bt_line = _fmt_backtest_summary_id(chosen_bt)
+        rationale_txt = "\n".join(f"- {r}" for r in (chosen.get("rationale") or []))
+        prompt = f"""\
+Anda adalah Research Manager institusional pasar modal Indonesia yang menilai setup strategi kuantitatif untuk {ticker}.
+ATURAN KETAT: Anda DILARANG keras mengubah, menghitung ulang, atau mengusulkan angka harga Entry, Stop Loss, maupun Target Profit baru. Fokus HANYA menjelaskan setup yang sudah ditentukan strategi serta menilai apakah ada risiko berita fatal (Veto).
+
+Setup Aktif ({chosen.get('display_name')}):
+- Entry Strategi (terkunci): {norm['entry_range']}
+- Stop Loss (terkunci): Rp {norm['stop_loss']:,.0f}
+- Target Profit (terkunci): Rp {norm['target_price']:,.0f} (R:R 1:{norm['risk_reward_ratio']:.2f})
+- Invalidasi: {chosen.get('invalidation')}
+- Fakta Sinyal:
+{rationale_txt}
+- Statistik Backtest: {bt_line}
+- Tag Berita Terdeteksi: {', '.join(all_tags) if all_tags else 'Tidak ada tag risiko khusus'}
+- Judul Berita:
+{news_block}
+- Bull Thesis: {state.get('bull_thesis', '')}
+- Bear Thesis: {state.get('bear_thesis', '')}
+
+Nilai VETO = true apabila berita menunjukkan risiko material (misal UMA/SUSPENSI, penghentian perdagangan, PKPU/gagal bayar, right issue sangat dilutif, atau rugi bersih memburuk tajam).
+Hasilkan JSON valid persis sesuai schema ini:
+{{
+  "explanation": "1-2 kalimat ringkas menjelaskan mengapa setup strategi ini muncul dan konteks pasarnya.",
+  "key_catalyst": "1 kalimat katalis pendukung utama.",
+  "primary_risk": "1 kalimat risiko utama yang perlu diwaspadai.",
+  "veto": false,
+  "veto_reason": ""
+}}
+Output HANYA JSON murni.
+"""
+        commentary = TraderCommentary(
+            explanation="; ".join(chosen.get("rationale") or ["Setup memenuhi aturan strategi deterministik."]),
+            key_catalyst="Momentum teknikal sejalan dengan struktur aturan strategi dan likuiditas BEI.",
+            primary_risk=str(chosen.get("invalidation") or "Penembusan ke bawah batas Stop Loss strategi."),
+            veto=det_veto,
+            veto_reason=det_veto_reason,
+        )
+        try:
+            raw = call_gemini(prompt)
+            cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.M)
+            parsed = json.loads(cleaned)
+            commentary = TraderCommentary.model_validate(parsed)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Trader commentary Gemini call failed; using deterministic explanation: %s", exc)
+
+        final_veto = bool(commentary.veto or det_veto)
+        final_veto_reason = (commentary.veto_reason or "").strip() or det_veto_reason
+        if final_veto and final_veto_reason:
+            risk_check.setdefault("warnings", []).append(f"Veto Berita/Risiko: {final_veto_reason}")
+
+        strat_disp = str(chosen.get("display_name") or chosen.get("strategy") or "Strategi")
+        action_label = f"Tahan / Veto Risiko ({strat_disp})" if final_veto else f"Eksekusi Terencana ({strat_disp})"
+
+        plan_dict = {
+            "action": action_label,
+            "strategy": chosen.get("strategy"),
+            "strategy_display": strat_disp,
+            "has_active_setup": True,
+            "is_fallback": False,
+            "entry_range": norm["entry_range"],
+            "entry_low": norm["entry_low"],
+            "entry_high": norm["entry_high"],
+            "entry_mid": norm["entry_mid"],
+            "target_price": norm["target_price"],
+            "stop_loss": norm["stop_loss"],
+            "secondary_target_price": chosen.get("secondary_target_price"),
+            "risk_reward_ratio": norm["risk_reward_ratio"],
+            "rationale": list(chosen.get("rationale") or []),
+            "invalidation": str(chosen.get("invalidation") or ""),
+            "max_holding_days": int(chosen.get("max_holding_days") or 10),
+            "explanation": commentary.explanation,
+            "key_catalyst": commentary.key_catalyst,
+            "primary_risk": commentary.primary_risk,
+            "veto": final_veto,
+            "veto_reason": final_veto_reason if final_veto else "",
+            "nearest_trigger": "",
+        }
+        return {
+            "trader_plan": plan_dict,
+            "risk_check": risk_check,
+            "selected_signal": chosen,
+            "strategy_backtest": chosen_bt,
+        }
+
+    # Branch 3: No active strategy signal (produce action "Tidak ada setup aktif" with NO invented entry/SL/TP)
+    trigger_text = " | ".join(trigger_hints) if trigger_hints else "Tunggu konfirmasi Pullback Uptrend atau Breakout 20D dengan volume tervalidasi."
+    explanation_no_setup = (
+        f"Belum ada setup strategi deterministik yang aktif pada {ticker} saat ini. "
+        f"{trigger_text}"
+    )
+    risk_check = {
+        "verdict": "BLOCK",
+        "reasons": ["Tidak ada setup strategi deterministik yang aktif saat ini; level Entry/SL/TP tidak dibuat sembarangan."],
+        "warnings": ([f"Veto Berita/Risiko: {det_veto_reason}"] if det_veto else []),
+        "budget_idr": risk_cfg.budget_idr,
+        "is_custom_budget": risk_cfg.is_custom_budget,
+        "max_risk_pct": risk_cfg.max_risk_pct,
+        "max_risk_idr": risk_cfg.budget_idr * risk_cfg.max_risk_pct / 100.0,
+        "live_rr": 0.0,
+        "lots": 0,
+        "shares": 0,
+        "order_value_idr": 0.0,
+        "max_loss_idr": 0.0,
+        "limiting_factor": "tidak ada setup aktif",
+    }
+    plan_dict = {
+        "action": "Tidak ada setup aktif",
+        "strategy": None,
+        "strategy_display": None,
+        "has_active_setup": False,
+        "is_fallback": False,
+        "entry_range": "Tidak ada setup aktif",
+        "entry_low": 0.0,
+        "entry_high": 0.0,
+        "entry_mid": 0.0,
+        "target_price": 0.0,
+        "stop_loss": 0.0,
+        "risk_reward_ratio": 0.0,
+        "rationale": [],
+        "invalidation": "Menunggu terbentuknya setup valid sebelum menentukan batas invalidasi.",
+        "max_holding_days": 0,
+        "explanation": explanation_no_setup,
+        "key_catalyst": "Pantau katalis berita serta konfirmasi volume bila harga mendekati level pemicu.",
+        "primary_risk": det_veto_reason if det_veto else "Risiko whipsaw jika memaksakan entri di luar aturan strategi.",
+        "veto": det_veto,
+        "veto_reason": det_veto_reason,
+        "nearest_trigger": trigger_text,
+    }
+    return {
+        "trader_plan": plan_dict,
+        "risk_check": risk_check,
+        "selected_signal": None,
+        "strategy_backtest": None,
+    }
 
 
 def time_machine_node(state: AgentState) -> dict[str, Any]:
@@ -671,12 +918,6 @@ def time_machine_node(state: AgentState) -> dict[str, Any]:
     log.info("Running IDX Swing Time Machine (10,000x replay) for %s...", ticker)
     records = state.get("ohlcv_records") or []
     plan = state.get("trader_plan", {})
-    t = state.get("technical", {})
-
-    price = float(t.get("price") or 1000.0)
-    entry = float(plan.get("entry_mid") or price)
-    stop = float(plan.get("stop_loss") or entry * 0.95)
-    target = float(plan.get("target_price") or entry * 1.10)
 
     if not records:
         return {
@@ -685,32 +926,114 @@ def time_machine_node(state: AgentState) -> dict[str, Any]:
         }
 
     df = pd.DataFrame(records)
-    tm_res = run_swing_time_machine(
-        df=df,
-        entry=entry,
-        stop=stop,
-        target=target,
-        horizon_days=DEFAULT_HORIZON_DAYS,
-        replays=DEFAULT_REPLAYS,
-        seed=DEFAULT_SEED,
-    )
+    entry = float(plan.get("entry_mid") or 0.0)
+    stop = float(plan.get("stop_loss") or 0.0)
+    target = float(plan.get("target_price") or 0.0)
     rr = float(plan.get("risk_reward_ratio") or 1.5)
+
+    has_levels = entry > 0 and stop > 0 and target > entry
+    if has_levels:
+        tm_res = run_swing_time_machine(
+            df=df,
+            entry=entry,
+            stop=stop,
+            target=target,
+            horizon_days=DEFAULT_HORIZON_DAYS,
+            replays=DEFAULT_REPLAYS,
+            seed=DEFAULT_SEED,
+        )
+    else:
+        tm_res = {"available": False, "reason": "Tidak ada setup strategi aktif untuk disimulasikan."}
+
     hist_res = replay_historical_setup(
         df=df,
-        target_r=max(1.0, min(3.0, rr)),
+        target_r=max(1.0, min(3.0, rr if rr > 0 else 1.5)),
         horizon_days=DEFAULT_HORIZON_DAYS,
     )
     return {"time_machine": tm_res, "history_backtest": hist_res}
 
 
+def derive_rule_based_rating(
+    plan: dict[str, Any],
+    risk: dict[str, Any],
+    strategy_backtest: dict[str, Any] | None = None,
+    time_machine: dict[str, Any] | None = None,
+) -> tuple[str, str, str]:
+    """Derive 5-tier rating, horizon, and allocation deterministically from setup rules, risk gate, backtest, and veto."""
+    tm = time_machine or {}
+    veto = bool(plan.get("veto"))
+    has_setup = bool(plan.get("has_active_setup", (float(plan.get("entry_mid") or 0) > 0))) and (
+        plan.get("action") != "Tidak ada setup aktif"
+    )
+    hold_days = int(plan.get("max_holding_days") or 0)
+    horizon_str = f"Maks. {hold_days} hari bursa (Swing Trade)" if hold_days > 0 else "Wait and See (Tunggu Konfirmasi)"
+
+    if not has_setup:
+        rating = "UNDERWEIGHT" if veto else "HOLD"
+        alloc = "0 Lot (Tidak ada setup aktif — Wait and See)"
+        return rating, horizon_str, alloc
+
+    blocked = risk.get("verdict") != "PASS"
+    tm_negative = bool(tm.get("available")) and ("Mengarah ke Stop Loss" in str(tm.get("verdict", "")))
+    live_rr = float(risk.get("live_rr") or plan.get("risk_reward_ratio") or 0.0)
+
+    exp_r: float | None = None
+    if isinstance(strategy_backtest, dict) and (strategy_backtest.get("trade_count") or 0) > 0:
+        try:
+            exp_r = float(strategy_backtest["expectancy_r"])
+        except (TypeError, ValueError):
+            exp_r = None
+
+    if blocked:
+        rating = "HOLD"
+    elif exp_r is not None:
+        if exp_r > 0:
+            if exp_r >= 0.25 and live_rr >= 2.0 and not tm_negative:
+                rating = "BUY"
+            elif not tm_negative:
+                rating = "OVERWEIGHT"
+            else:
+                rating = "HOLD"
+        else:
+            rating = "HOLD"
+    else:
+        rating = "OVERWEIGHT" if (not tm_negative and live_rr >= 1.5) else "HOLD"
+
+    if veto:
+        downgrade = {
+            "BUY": "HOLD",
+            "OVERWEIGHT": "UNDERWEIGHT",
+            "HOLD": "UNDERWEIGHT",
+        }
+        rating = downgrade.get(rating, rating)
+
+    if blocked or veto:
+        alloc_prefix = "Tahan / 0 Lot" if veto else "0 Lot (Diblokir Risk Gatekeeper)"
+        alloc = f"{alloc_prefix} — {risk.get('lots', 0)} Lot teoretis" if risk.get("lots") else alloc_prefix
+    elif risk.get("lots"):
+        alloc = f"{risk.get('lots', 0)} Lot (maks. {risk.get('max_risk_pct', 1.0):.1f}% risiko modal)"
+    else:
+        alloc = "Wait and See / 0 Lot"
+
+    return rating, horizon_str, alloc
+
+
 def portfolio_manager_node(state: AgentState) -> dict[str, Any]:
     ticker = state["ticker"]
-    log.info("Portfolio Manager rendering final 5-Tier Decision for %s...", ticker)
+    log.info("Portfolio Manager rendering rule-derived 5-Tier Decision for %s...", ticker)
     plan = state.get("trader_plan", {})
     risk = state.get("risk_check", {})
     tm = state.get("time_machine", {})
     t = state.get("technical", {})
     f = state.get("fundamentals", {})
+    bt = state.get("strategy_backtest")
+
+    locked_rating, time_horizon, allocation_advice = derive_rule_based_rating(
+        plan=plan,
+        risk=risk,
+        strategy_backtest=bt,
+        time_machine=tm,
+    )
 
     tm_summary = "N/A"
     if tm.get("available"):
@@ -723,61 +1046,66 @@ def portfolio_manager_node(state: AgentState) -> dict[str, Any]:
     if risk.get("reasons"):
         risk_summary += " | Alasan Blokir: " + "; ".join(risk["reasons"])
 
+    bt_summary = _fmt_backtest_summary_id(bt)
+    veto_note = f"YA ({plan.get('veto_reason')})" if plan.get("veto") else "Tidak"
+
     prompt = f"""\
-Anda adalah Senior Portfolio Manager yang bertanggung jawab atas keputusan alokasi aset modal.
-Evaluasi saham {ticker} melalui 3 perspektif risiko (Aggressive, Neutral, Conservative) dan berikan rating akhir menggunakan skala resmi 5-Tier:
-Pilihan Rating: "BUY", "OVERWEIGHT", "HOLD", "UNDERWEIGHT", atau "SELL".
-Jika Risk Gatekeeper berstatus BLOCK atau Time Machine sangat condong ke Stop Loss, WAJIB bersifat defensif (HOLD/UNDERWEIGHT) kecuali ada alasan fundamental sangat kuat.
+Anda adalah Senior Portfolio Manager. Rating akhir sudah DIKUNCI oleh sistem aturan menjadi: *{locked_rating}*.
+Tugas Anda HANYA menulis ringkasan strategis (2-3 kalimat padat dalam Bahasa Indonesia) yang menjelaskan keputusan *{locked_rating}* tersebut berdasarkan fakta berikut (JANGAN ubah rating atau sebutkan angka harga baru):
 
-Data:
-- Trader Action: {plan.get('action')}
-- Target Jual: Rp {plan.get('target_price')}, Stop Loss: Rp {plan.get('stop_loss')}
+- Emiten: {ticker}
+- Trader Action: {plan.get('action')} (Strategi: {plan.get('strategy_display') or 'Tidak ada'})
+- Entry: {plan.get('entry_range')}, SL: Rp {plan.get('stop_loss')}, TP: Rp {plan.get('target_price')}
+- Statistik Backtest: {bt_summary}
 - Risk Gatekeeper: {risk_summary}
-- Simulasi Time Machine ({DEFAULT_HORIZON_DAYS}H, 10.000x): {tm_summary}
-- Rasio P/E: {f.get('pe')}x, PBV: {f.get('pbv')}x, RSI: {t.get('rsi_14')}
+- Simulasi Time Machine: {tm_summary}
+- Veto Berita/Risiko: {veto_note}
+- Valuasi P/E: {f.get('pe')}x, PBV: {f.get('pbv')}x, RSI: {t.get('rsi_14')}
 
-Hasilkan output JSON valid:
+Hasilkan HANYA JSON valid:
 {{
-  "rating": "OVERWEIGHT",
-  "time_horizon": "2-6 minggu (Swing Trade)",
-  "allocation_advice": "Alokasi 5-8% dari total portofolio saham",
-  "strategic_summary": "2-3 kalimat tajam menyimpulkan kelayakan investasi saham ini termasuk fakta Time Machine & Risk Gate."
+  "strategic_summary": "2-3 kalimat tajam menjelaskan alasan rating {locked_rating} sesuai fakta strategi, backtest, Time Machine, dan Risk Gate."
 }}
-Output HANYA JSON murni.
 """
-    blocked = risk.get("verdict") == "BLOCK"
-    tm_negative = tm.get("available") and ("Mengarah ke Stop Loss" in tm.get("verdict", ""))
-    default_rating = "HOLD" if (blocked or tm_negative) else ("OVERWEIGHT" if (f.get("pe") and float(f["pe"]) < 20) else "HOLD")
-    if blocked:
-        default_summary = f"Secara fundamental {ticker} memiliki valuasi terukur, namun Risk Gatekeeper memblokir entri ({'; '.join(risk.get('reasons', ['cek ulang R:R']))}). Disarankan menunggu level entry yang lebih ideal."
-    elif tm_negative:
-        default_summary = f"Meskipun valuasi {ticker} cukup wajar, simulasi Time Machine mencondongkan probabilitas ke Stop Loss dalam {DEFAULT_HORIZON_DAYS} hari bursa. Disarankan bersikap defensif atau memperlebar area entry."
-    else:
-        default_summary = f"Secara fundamental {ticker} memiliki valuasi yang wajar dengan risiko terukur dan dukungan probabilitas historis. Masuk bertahap sesuai ukuran Lot dan patuhi level Stop Loss."
-
-    decision = PortfolioDecision(
-        rating=default_rating,
-        time_horizon="2-6 minggu (Swing to Position Trade)",
-        allocation_advice=(
-            "0 Lot (Diblokir Risk Gatekeeper — tunggu harga di area beli ideal)"
-            if blocked
-            else (
-                f"{risk.get('lots', 0)} Lot (maks. {risk.get('max_risk_pct', 1.0):.1f}% risiko modal)"
-                if risk.get("lots")
-                else "Wait and See / 0 Lot"
-            )
-        ),
-        strategic_summary=default_summary,
+    has_setup = bool(plan.get("has_active_setup", (float(plan.get("entry_mid") or 0) > 0))) and (
+        plan.get("action") != "Tidak ada setup aktif"
     )
+    if not has_setup:
+        default_summary = (
+            f"Saat ini belum ada setup strategi aktif pada {ticker}, sehingga rating dikunci di {locked_rating}. "
+            f"Bersikap sabar (Wait and See) hingga harga memenuhi kondisi pemicu strategi."
+        )
+    elif plan.get("veto"):
+        default_summary = (
+            f"Meskipun setup {plan.get('strategy_display') or 'strategi'} aktif, Veto risiko/berita "
+            f"({plan.get('veto_reason') or 'sentimen material'}) menurunkan rating menjadi {locked_rating}. Utamakan proteksi modal."
+        )
+    elif risk.get("verdict") != "PASS":
+        default_summary = (
+            f"Setup {plan.get('strategy_display') or 'strategi'} aktif pada {ticker}, namun Risk Gatekeeper memblokir eksekusi "
+            f"({'; '.join(risk.get('reasons', ['cek R:R & ukuran lot']))}), sehingga rating bertahan di {locked_rating}."
+        )
+    else:
+        default_summary = (
+            f"Setup {plan.get('strategy_display') or 'strategi'} pada {ticker} lolos Risk Gatekeeper dengan R:R 1:{risk.get('live_rr', plan.get('risk_reward_ratio', 1.5))}. "
+            f"{bt_summary} Rating dikunci di {locked_rating} dengan disiplin Stop Loss."
+        )
 
+    summary_text = default_summary
     try:
         raw = call_gemini(prompt)
         cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.M)
         parsed = json.loads(cleaned)
-        decision = PortfolioDecision.model_validate(parsed)
+        summary_text = PortfolioSummaryOnly.model_validate(parsed).strategic_summary.strip() or default_summary
     except Exception as exc:  # noqa: BLE001
-        log.warning("Portfolio manager node failed; using fallback decision: %s", exc)
+        log.warning("Portfolio manager summary Gemini call failed; using fallback summary: %s", exc)
 
+    decision = PortfolioDecision(
+        rating=locked_rating,
+        time_horizon=time_horizon,
+        allocation_advice=allocation_advice,
+        strategic_summary=summary_text,
+    )
     return {"portfolio_decision": decision.model_dump()}
 
 
@@ -852,17 +1180,44 @@ def report_assembler_node(state: AgentState) -> dict[str, Any]:
         )
 
     freshness = state.get("quote_freshness") or f"Per {state.get('as_of', '-')}"
-    entry_ref_num = int(plan.get("entry_mid") or t.get("price") or 0)
-    lots_hint = risk.get("lots", 10) or 10
+    entry_ref_num = int(plan.get("entry_mid") or 0)
+    lots_hint = risk.get("lots", 0) or 0
     sl_num = int(plan.get("stop_loss") or 0)
     tp_num = int(plan.get("target_price") or 0)
 
-    if entry_ref_num > 0 and risk.get("verdict") == "PASS" and lots_hint > 0:
+    if plan.get("action") == "Tidak ada setup aktif":
+        footer_tip = "⏳ _Tidak ada setup strategi aktif — pantau area pemicu atau tunggu sinyal berikutnya._"
+    elif entry_ref_num > 0 and risk.get("verdict") == "PASS" and lots_hint > 0 and not plan.get("veto"):
         footer_tip = f"💡 _Simulasi Paper Trade:_ `/paperbuy {ticker} {entry_ref_num} {lots_hint} {sl_num} {tp_num}`"
     elif entry_ref_num > 0:
-        footer_tip = "⏳ _Risk Gate: BLOCK — Tunggu pullback ke area beli ideal atau perbaiki rasio Risk/Reward minimal 1.5x sebelum entri._"
+        footer_tip = "⏳ _Risk Gate / Veto aktif — tunggu kondisi lebih aman atau perbaikan R:R sebelum entri._"
     else:
         footer_tip = "⚠️ _Data harga pasar belum tersedia untuk simulasi eksekusi._"
+
+    # Strategy details & backtest block
+    bt = state.get("strategy_backtest")
+    strat_lines: list[str] = []
+    if plan.get("strategy_display") or plan.get("strategy"):
+        strat_label = plan.get("strategy_display") or plan.get("strategy")
+        strat_lines.append(f"• *Strategi:* {escape_md(str(strat_label))}")
+    for fact in (plan.get("rationale") or [])[:4]:
+        strat_lines.append(f"  - {escape_md(str(fact))}")
+    if isinstance(bt, dict) and (bt.get("trade_count") or 0) > 0:
+        strat_lines.append(f"• *Backtest Strategi:* {escape_md(_fmt_backtest_summary_id(bt))}")
+    if plan.get("invalidation"):
+        hold_note = f" (time stop {plan['max_holding_days']}H)" if (plan.get("max_holding_days") or 0) > 0 else ""
+        strat_lines.append(f"• *Invalidasi:* {escape_md(str(plan['invalidation']))}{hold_note}")
+    if plan.get("explanation"):
+        strat_lines.append(f"• *Penjelasan Setup:* {escape_md(str(plan['explanation']))}")
+    if plan.get("nearest_trigger"):
+        strat_lines.append(f"• *Pemicu Terdekat:* {escape_md(str(plan['nearest_trigger']))}")
+    if plan.get("veto"):
+        strat_lines.append(f"• 🚨 *VETO RISIKO:* {escape_md(str(plan.get('veto_reason') or 'Berita/risiko material terdeteksi'))}")
+    strat_block = ("\n" + "\n".join(strat_lines)) if strat_lines else ""
+
+    tp_display = fmt_rp(plan.get("target_price")) if (plan.get("target_price") or 0) > 0 else "N/A"
+    sl_display = fmt_rp(plan.get("stop_loss")) if (plan.get("stop_loss") or 0) > 0 else "N/A"
+    rr_display = f"1 : {plan.get('risk_reward_ratio', 0)}" if (plan.get("risk_reward_ratio") or 0) > 0 else "N/A"
 
     msg = f"""\
 🔬 *DEEP-DIVE STOCK INTELLIGENCE: {ticker}*
@@ -887,9 +1242,9 @@ _{escape_md(freshness)}_
 🎯 *Rencana Perdagangan (Trader Plan - Fraksi BEI):*
 • *Rekomendasi:* *{plan.get('action', 'Hold')}*
 • *Area Beli (Entry):* {plan.get('entry_range', 'N/A')}
-• *Target Jual (TP):* {fmt_rp(plan.get('target_price'))}
-• *Batas Proteksi (SL):* {fmt_rp(plan.get('stop_loss'))}
-• *Risk/Reward Rencana:* 1 : {plan.get('risk_reward_ratio', 2.0)}
+• *Target Jual (TP):* {tp_display}
+• *Batas Proteksi (SL):* {sl_display}
+• *Risk/Reward Rencana:* {rr_display}{strat_block}
 • *Katalis Utama:* {escape_md(plan.get('key_catalyst', ''))}
 • *Risiko Utama:* {escape_md(plan.get('primary_risk', ''))}
 {risk_block}{tm_block}
@@ -916,18 +1271,20 @@ def build_deep_agent_graph() -> Any:
     workflow.add_node("news_analyst", news_analyst)
     workflow.add_node("volume_flow_analyst", volume_flow_analyst)
     workflow.add_node("researcher_debate", researcher_debate_node)
+    workflow.add_node("strategy_node", strategy_node)
     workflow.add_node("trader_proposal", trader_proposal_node)
     workflow.add_node("time_machine", time_machine_node)
     workflow.add_node("portfolio_manager", portfolio_manager_node)
     workflow.add_node("report_assembler", report_assembler_node)
 
-    # Graph routing: 4 analysts -> debate -> trader proposal -> time machine -> portfolio manager -> report
+    # Graph routing: 4 analysts -> debate -> deterministic strategy -> trader commentary -> time machine -> portfolio manager -> report
     workflow.add_edge(START, "technical_analyst")
     workflow.add_edge("technical_analyst", "fundamentals_analyst")
     workflow.add_edge("fundamentals_analyst", "news_analyst")
     workflow.add_edge("news_analyst", "volume_flow_analyst")
     workflow.add_edge("volume_flow_analyst", "researcher_debate")
-    workflow.add_edge("researcher_debate", "trader_proposal")
+    workflow.add_edge("researcher_debate", "strategy_node")
+    workflow.add_edge("strategy_node", "trader_proposal")
     workflow.add_edge("trader_proposal", "time_machine")
     workflow.add_edge("time_machine", "portfolio_manager")
     workflow.add_edge("portfolio_manager", "report_assembler")

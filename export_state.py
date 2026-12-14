@@ -217,6 +217,13 @@ def build_analysis_payload(
         "volume_flow": _strip_sensitive_keys(dict(state.get("volume_flow") or {})),
         "bull_thesis": str(state.get("bull_thesis") or ""),
         "bear_thesis": str(state.get("bear_thesis") or ""),
+        "active_signal": _strip_sensitive_keys(dict(state["selected_signal"]))
+        if isinstance(state.get("selected_signal"), dict)
+        else None,
+        "strategy_signals": _strip_sensitive_keys(list(state.get("strategy_signals") or [])),
+        "strategy_backtest": _strip_sensitive_keys(dict(state["strategy_backtest"]))
+        if isinstance(state.get("strategy_backtest"), dict)
+        else None,
         "trader_plan": _strip_sensitive_keys(dict(state.get("trader_plan") or {})),
         "risk_check": redact_risk_check(raw_risk),
         "time_machine": _strip_sensitive_keys(dict(state.get("time_machine") or {})),
@@ -323,6 +330,12 @@ def validate_payload(payload: dict[str, Any]) -> list[str]:
             errors.append("Field ohlcv_records must be a list.")
         if "news" in payload and not isinstance(payload["news"], list):
             errors.append("Field news must be a list.")
+        if payload.get("active_signal") is not None and not isinstance(payload["active_signal"], dict):
+            errors.append("Field active_signal must be an object or null.")
+        if payload.get("strategy_backtest") is not None and not isinstance(payload["strategy_backtest"], dict):
+            errors.append("Field strategy_backtest must be an object or null.")
+        if "strategy_signals" in payload and not isinstance(payload["strategy_signals"], list):
+            errors.append("Field strategy_signals must be a list.")
     elif kind == "scanner":
         for key in ("as_of", "universe", "hits"):
             if key not in payload:

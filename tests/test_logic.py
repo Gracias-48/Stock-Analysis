@@ -264,7 +264,7 @@ class DeepAgentTest(unittest.TestCase):
         self.assertIsNotNone(graph)
         nodes = graph.nodes
         for expected in ("technical_analyst", "fundamentals_analyst", "news_analyst",
-                         "volume_flow_analyst", "researcher_debate", "trader_proposal",
+                         "volume_flow_analyst", "researcher_debate", "strategy_node", "trader_proposal",
                          "time_machine", "portfolio_manager", "report_assembler"):
             self.assertIn(expected, nodes)
 
@@ -1555,6 +1555,146 @@ class BacktestEngineTest(unittest.TestCase):
             sweep_rep = bt.run_parameter_sweep(st_mod.Breakout20D(), {"BBCA": df_brk}, universe="IDX80")
             self.assertTrue(sweep_rep["is_tuned"])
             self.assertIn("TUNED DATA WARNING", bt.format_backtest_markdown(sweep_rep))
+
+
+class DeepAgentStrategyIntegrationTest(unittest.TestCase):
+    def test_strategy_node_selection_no_setup_and_gemini_veto(self) -> None:
+        df_brk = StrategiesTest._build_breakout_series(last_close=2030.0, last_vol=2_200_000.0)
+        records = df_brk.to_dict(orient="records")
+
+        # 1. strategy_node fires Breakout20D on breakout series
+        state_in: da.AgentState = {"ticker": "BBRI", "symbol": "BBRI.JK", "ohlcv_records": records}
+        s_out = da.strategy_node(state_in)
+        self.assertEqual(len(s_out["strategy_signals"]), 1)
+        self.assertEqual(s_out["selected_signal"]["strategy"], "breakout_20d")
+
+        # 2. Multi-signal tie-break: picks best backtested expectancy over raw R:R
+        sig_pb = {
+            "strategy": "pullback_uptrend",
+            "display_name": "Pullback in Uptrend",
+            "entry_low": 2000.0,
+            "entry_high": 2020.0,
+            "stop_loss": 1900.0,
+            "target_price": 2250.0,
+            "risk_reward_ratio": 2.27,
+            "rationale": ["Pullback valid"],
+            "invalidation": "Tutup < 1900",
+            "max_holding_days": 10,
+        }
+        sig_brk = {
+            "strategy": "breakout_20d",
+            "display_name": "Breakout 20D",
+            "entry_low": 2010.0,
+            "entry_high": 2030.0,
+            "stop_loss": 1920.0,
+            "target_price": 2300.0,
+            "risk_reward_ratio": 2.8,
+            "rationale": ["Breakout 20D valid"],
+            "invalidation": "Tutup < 1920",
+            "max_holding_days": 15,
+        }
+        bt_map = {
+            "pullback_uptrend": {"strategy": "pullback_uptrend", "trade_count": 42, "win_rate_pct": 55.0, "avg_r": 0.42, "expectancy_r": 0.42, "split_label": "out_of_sample", "low_sample_warning": False},
+            "breakout_20d": {"strategy": "breakout_20d", "trade_count": 35, "win_rate_pct": 38.0, "avg_r": 0.08, "expectancy_r": 0.08, "split_label": "out_of_sample", "low_sample_warning": False},
+        }
+        best_sig, best_bt = da.select_best_signal([sig_pb, sig_brk], bt_map)
+        self.assertEqual(best_sig["strategy"], "pullback_uptrend")
+        self.assertEqual(best_bt["trade_count"], 42)
+        # Without backtest JSON -> picks highest R:R
+        best_no_bt, _ = da.select_best_signal([sig_pb, sig_brk], {})
+        self.assertEqual(best_no_bt["strategy"], "breakout_20d")
+
+        # 3. Gemini commentary & veto: levels NEVER change, veto downgrades rating
+        fake_gemini_veto = json.dumps({
+            "explanation": "Breakout terdeteksi namun terdapat risiko penghentian perdagangan.",
+            "key_catalyst": "Volume tinggi 2.2x rata-rata.",
+            "primary_risk": "Status UMA dari bursa.",
+            "veto": True,
+            "veto_reason": "Saham masuk radar UMA / Suspensi bursa.",
+        })
+        prop_state: da.AgentState = {
+            "ticker": "BBRI",
+            "symbol": "BBRI.JK",
+            "company_name": "Bank Rakyat Indonesia",
+            "sector": "Perbankan",
+            "ohlcv_records": records,
+            "technical": {"price": 2030.0, "atr_14": 30.0, "sma_20": 1990.0, "sma_50": 1950.0, "sma_200": 1700.0, "rsi_14": 62.0},
+            "fundamentals": {"pe": 9.0, "pbv": 1.8},
+            "volume_flow": {"vol_ratio_20d": 2.2, "flow_diagnosis": "Akumulasi"},
+            "news": [{"title": "BEI Pantau UMA Saham BBRI", "tags": ["UMA/SUSPENSI"]}],
+            "bull_thesis": "Katalis laba solid.",
+            "bear_thesis": "Risiko suspensi.",
+            "strategy_signals": [sig_brk],
+            "strategy_backtest": bt_map["pullback_uptrend"],
+        }
+        with patch.object(da, "call_gemini", return_value=fake_gemini_veto):
+            tp_out = da.trader_proposal_node({**prop_state, "strategy_backtest": {"strategy": "breakout_20d", "trade_count": 40, "win_rate_pct": 52.5, "avg_r": 0.35, "expectancy_r": 0.35, "split_label": "out_of_sample", "low_sample_warning": False}})
+
+        # Strategy levels stay exact (normalized from sig_brk, untouched by Gemini)
+        norm_expected = iq.validate_and_normalize_plan(2010.0, 2030.0, 2300.0, 1920.0, current_price=2030.0, atr=30.0)
+        self.assertEqual(tp_out["trader_plan"]["target_price"], norm_expected["target_price"])
+        self.assertEqual(tp_out["trader_plan"]["stop_loss"], norm_expected["stop_loss"])
+        self.assertTrue(tp_out["trader_plan"]["veto"])
+
+        merged_state = {**prop_state, **tp_out}
+        tm_out = da.time_machine_node(merged_state)
+        merged_state.update(tm_out)
+
+        # Positive expectancy BUY gets downgraded by veto -> HOLD; positive PASS without veto -> BUY
+        merged_no_veto = {
+            **merged_state,
+            "trader_plan": {**merged_state["trader_plan"], "veto": False, "risk_reward_ratio": 2.5},
+            "risk_check": {**merged_state["risk_check"], "verdict": "PASS", "live_rr": 2.5},
+            "time_machine": {"available": True, "p_target": 0.5, "p_stop": 0.2, "p_neither": 0.3, "avg_r": 0.5, "verdict": "Positif"},
+        }
+        r_buy, _, _ = da.derive_rule_based_rating(
+            merged_no_veto["trader_plan"],
+            merged_no_veto["risk_check"],
+            merged_no_veto["strategy_backtest"],
+            merged_no_veto["time_machine"],
+        )
+        self.assertEqual(r_buy, "BUY")
+
+        with patch.object(da, "call_gemini", return_value='{"strategic_summary": "Veto risiko membatasi rating."}'), patch.dict(
+            da.os.environ, {"GEMINI_API_KEY": "test-key"}
+        ):
+            pm_out = da.portfolio_manager_node(merged_state)
+        self.assertIn(pm_out["portfolio_decision"]["rating"], {"HOLD", "UNDERWEIGHT"})
+        merged_state.update(pm_out)
+
+        rep = da.report_assembler_node(merged_state)["report_text"]
+        self.assertIn("Breakout 20D", rep)
+        self.assertIn("Diuji pada 40 transaksi", rep)
+        self.assertIn("Invalidasi:", rep)
+        self.assertIn("VETO RISIKO:", rep)
+
+        # Export state includes active_signal & strategy_backtest
+        exported_payload = es.build_analysis_payload(merged_state)
+        self.assertIsNotNone(exported_payload["active_signal"])
+        self.assertIsNotNone(exported_payload["strategy_backtest"])
+        self.assertEqual(es.validate_payload(exported_payload), [])
+
+        # 4. No active signal -> "Tidak ada setup aktif", no invented entry/SL/TP, Time Machine skipped, HOLD
+        no_sig_state: da.AgentState = {
+            **prop_state,
+            "news": [],
+            "strategy_signals": [],
+            "strategy_backtest": None,
+            "trigger_hints": ["Breakout 20D: aktif jika tutup di atas Rp 2,050"],
+        }
+        tp_none = da.trader_proposal_node(no_sig_state)
+        self.assertEqual(tp_none["trader_plan"]["action"], "Tidak ada setup aktif")
+        self.assertEqual(tp_none["trader_plan"]["entry_mid"], 0.0)
+        self.assertEqual(tp_none["trader_plan"]["target_price"], 0.0)
+        self.assertEqual(tp_none["trader_plan"]["stop_loss"], 0.0)
+        self.assertEqual(tp_none["risk_check"]["verdict"], "BLOCK")
+
+        tm_none = da.time_machine_node({**no_sig_state, **tp_none})
+        self.assertFalse(tm_none["time_machine"]["available"])
+
+        with patch.object(da, "call_gemini", side_effect=RuntimeError("offline")):
+            pm_none = da.portfolio_manager_node({**no_sig_state, **tp_none, **tm_none})
+        self.assertEqual(pm_none["portfolio_decision"]["rating"], "HOLD")
 
 
 if __name__ == "__main__":
